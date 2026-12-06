@@ -420,8 +420,12 @@ while True:
     const extract = (root, depth = 3, seen = new WeakSet()) => {
       if (!root || typeof root !== "object" || seen.has(root) || depth < 0) return null;
       seen.add(root);
-      const tun = root.tunnelEndpoint;
-      if (tun && typeof tun === "object" && (tun.acceleratorModel || tun.managedId)) {
+      const tun = root.tunnelEndpoint && typeof root.tunnelEndpoint === "object" ? root.tunnelEndpoint : root;
+      if (
+        tun &&
+        typeof tun === "object" &&
+        (tun.acceleratorModel || tun.managedId || (typeof tun.accelerator === "string" && /^(CPU|GPU|TPU)$/i.test(tun.accelerator)))
+      ) {
         return {
           model: String(tun.acceleratorModel || ""),
           accel: String(tun.accelerator || ""),
@@ -429,7 +433,7 @@ while True:
           managedId: String(tun.managedId || ""),
         };
       }
-      for (const k of ["session", "currentSession", "kernel", "assignment", "runtime", "notebookSettings"]) {
+      for (const k of ["endpoint", "session", "currentSession", "kernel", "assignment", "runtime", "notebookSettings"]) {
         try {
           if (root[k] && typeof root[k] === "object") {
             const hit = extract(root[k], depth - 1, seen);
@@ -465,8 +469,12 @@ while True:
     try { k = btn?.notebook?.getKernel?.() || null; } catch {}
     let current = null;
     try {
-      const curSess = k?.getCurrentSession?.();
-      if (curSess) current = extract(curSess, 2);
+      const ep = k?.getEndpoint?.();
+      if (ep) current = extract(ep, 1);
+      if (!current || (!current.model && !current.managedId)) {
+        const curSess = k?.getCurrentSession?.();
+        if (curSess) current = extract(curSess, 2);
+      }
       if ((!current || (!current.model && !current.managedId)) && k?.runtime) {
         current = extract(k.runtime, 2);
       }

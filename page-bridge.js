@@ -213,8 +213,12 @@
     if (!root || typeof root !== "object" || seen.has(root) || maxDepth < 0) return null;
     seen.add(root);
 
-    const tun = root.tunnelEndpoint;
-    if (tun && typeof tun === "object" && (tun.acceleratorModel || tun.managedId)) {
+    const tun = root.tunnelEndpoint && typeof root.tunnelEndpoint === "object" ? root.tunnelEndpoint : root;
+    if (
+      tun &&
+      typeof tun === "object" &&
+      (tun.acceleratorModel || tun.managedId || (typeof tun.accelerator === "string" && /^(CPU|GPU|TPU)$/i.test(tun.accelerator)))
+    ) {
       return {
         model: String(tun.acceleratorModel || ""),
         accel: String(tun.accelerator || ""),
@@ -233,7 +237,7 @@
       };
     }
 
-    for (const key of ["session", "currentSession", "kernel", "assignment", "runtime", "notebookSettings"]) {
+    for (const key of ["endpoint", "session", "currentSession", "kernel", "assignment", "runtime", "notebookSettings"]) {
       try {
         if (root[key] && typeof root[key] === "object") {
           const hit = extractModelFromObj(root[key], maxDepth - 1, seen);
@@ -286,10 +290,14 @@
     const k = getKernel();
     let current = null;
 
-    // 1. 最可靠来源：直接读取 kernel.getCurrentSession() 与 kernel.runtime
+    // 1. 最可靠来源：直接读取 kernel.getEndpoint() / getCurrentSession() 与 runtime
     try {
-      const curSess = k?.getCurrentSession?.();
-      if (curSess) current = extractModelFromObj(curSess, 2);
+      const ep = k?.getEndpoint?.();
+      if (ep) current = extractModelFromObj(ep, 1);
+      if (!current || (!current.model && !current.managedId)) {
+        const curSess = k?.getCurrentSession?.();
+        if (curSess) current = extractModelFromObj(curSess, 2);
+      }
       if ((!current || (!current.model && !current.managedId)) && k?.runtime) {
         current = extractModelFromObj(k.runtime, 2);
       }
@@ -324,12 +332,15 @@
     };
   }
 
-  if (!window.__cggBridgeListenersV202) {
-    window.__cggBridgeListenersV202 = true;
+  window.__cggInspectFn = inspectColabState;
+
+  if (!window.__cggBridgeListenersV202Ep) {
+    window.__cggBridgeListenersV202Ep = true;
 
     document.addEventListener("cgg:inspect", () => {
       try {
-        document.documentElement.setAttribute("data-cgg-bridge", JSON.stringify(inspectColabState()));
+        const fn = window.__cggInspectFn || inspectColabState;
+        document.documentElement.setAttribute("data-cgg-bridge", JSON.stringify(fn()));
       } catch {}
     });
 
