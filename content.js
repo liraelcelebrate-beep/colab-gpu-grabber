@@ -1,37 +1,67 @@
-// GPU 抢卡助手 (for Google Colab) v1.2.0 - 页面悬浮窗与抢卡看护引擎
-// 升级亮点：
-// 1) MAIN 世界只读 RPC 旁路观测：实时显示计算单元余额/消耗速率/活跃会话数，零延迟捕获 AssignFailure [4]；
-// 2) 开抢前及 AssignFailure 触发时自动核查「管理会话」，精准揪出同账号占额的 A100/H100/G4，杜绝无效空转；
-// 3) 修复「T4 高 RAM（Python 3）」等含中文字符的状态栏型号识别，适配 2026 顶栏/底栏/组件多源判卡；
-// 4) 同轮多卡顺位连试 + 智能跳过未解锁卡型 + 后端连通性探测 + 防误触「无 GPU 连接」弹窗。
+// GPU 抢卡助手 (for Google Colab) v2.0.0 - 页面悬浮窗与抢卡看护引擎
+// v2.0.0 核心升级（基于真实抓包与 Colab 前端源码深度优化）：
+// 1) MAIN 世界防降级守卫：在抢卡与冷却期精准拦截 Colab 前端自动回退发起的 L4 / T4 降级请求，彻底杜绝后台静默误连扣费；
+// 2) A100 双内存池策略：支持「标准+高RAM 双试 / 仅标准(9.6 CU/h) / 仅高RAM(13.1 CU/h)」，不再漏掉标准 RAM A100 库存；
+// 3) 直连 kernel 会话 API + 修复嵌套 Shadow DOM 判卡：无弹窗秒查号内卡、秒释放误连运行时，冷却期实时哨兵零浪费；
+// 4) 弹窗精确识别与清理：兼容 Material Web 3 (<md-dialog> / <md-filled-button>)，自动忽略无害通知提示并清理切换确认框。
 (() => {
   "use strict";
   if (window.top !== window) return;
-  if (window.__colabGpuGrabberVer === "1.2.0") return;
+  if (window.__colabGpuGrabberVer === "2.0.1") return;
   if (window.__cggTimerId) clearInterval(window.__cggTimerId);
   const oldRoot = document.getElementById("cgg-root");
   if (oldRoot) oldRoot.remove();
   window.__colabGpuGrabberV1 = true;
-  window.__colabGpuGrabberVer = "1.2.0";
+  window.__colabGpuGrabberVer = "2.0.1";
 
   const IS_EXT = typeof chrome !== "undefined" && Boolean(chrome?.runtime?.id);
   const SESSION_KEY = "cgg_tab_state_v1";
   const LOCAL_PREF_KEY = "cgg_prefs_v1";
 
-  // 独立注入模式（非扩展环境）直接处于 MAIN 世界，自挂同款只读 RPC 旁路观察器
-  if (!IS_EXT && !window.__cggRpcHooked) {
-    window.__cggRpcHooked = true;
-    const net = (window.__cggNet = window.__cggNet || {
-      userInfo: null,
-      assignments: null,
-      lastAssignFail: null,
-      lastAssignOk: null,
-    });
+  // 独立注入模式（如未先单独加载 page-bridge.js）自动补齐 MAIN 世界桥接与防降级守卫
+  if (!IS_EXT && window.__cggMainBridgeVer !== "2.0.1") {
+    window.__cggMainBridgeV11 = true;
+    window.__cggMainBridgeVer = "2.0.1";
+    const net = (window.__cggNet = window.__cggNet || {});
+    net.userInfo = net.userInfo ?? null;
+    net.assignments = net.assignments ?? null;
+    net.lastAssignFail = net.lastAssignFail ?? null;
+    net.lastAssignOk = net.lastAssignOk ?? null;
+    net.blockedCount = Number(net.blockedCount || 0);
+    net.lastBlocked = net.lastBlocked ?? null;
+
+    const guard = (window.__cggGuard = window.__cggGuard || {});
+    guard.mode = guard.mode || "off";
+    guard.allowedModel = guard.allowedModel || "";
+    guard.allowedShape = Number(guard.allowedShape || 0);
+    guard.at = Number(guard.at || 0);
+
     const parseColab = (txt) => {
       if (!txt) return null;
       const c = txt.replace(/^\)\]\}'\s*\n?/, "").trim();
       if (!c.startsWith("[") && !c.startsWith("{")) return null;
       try { return JSON.parse(c); } catch { return null; }
+    };
+    const shouldBlock = (url, body) => {
+      if (!url || !/RuntimeService\/(?:CreateAssignment|GetAssignment)/.test(url)) return null;
+      const g = window.__cggGuard;
+      if (!g || g.mode === "off") return null;
+      if (g.at && Date.now() - g.at > 600000) return null;
+      if (typeof body !== "string" || !body.trim().startsWith("[")) return null;
+      try {
+        const d = JSON.parse(body);
+        if (!Array.isArray(d) || d.length < 7) return null;
+        const variant = Number(d[5] || 0);
+        const model = String(d[6] || "").toUpperCase();
+        const shape = Number(d[7] || 0);
+        if (g.mode === "cooldown") return `冷却期阻止后台重试 (${model || "variant:" + variant})`;
+        if (g.mode === "grab" && g.allowedModel) {
+          const want = String(g.allowedModel).toUpperCase();
+          if (variant !== 1 || model !== want) return `拦截降级回退请求 (${model || "TPU/CPU"} != ${want})`;
+          if (g.allowedShape && shape && shape !== g.allowedShape) return `拦截规格不符 (${model} shape=${shape})`;
+        }
+      } catch {}
+      return null;
     };
     const observe = (url, status, body) => {
       if (!url) return;
@@ -60,33 +90,127 @@
         }
       } catch {}
     };
-    const oFetch = window.fetch;
-    if (typeof oFetch === "function") {
+    if (!window.__cggOrigFetch && typeof window.fetch === "function") window.__cggOrigFetch = window.fetch;
+    if (!window.__cggOrigXhrOpen) {
+      window.__cggOrigXhrOpen = XMLHttpRequest.prototype.open;
+      window.__cggOrigXhrSend = XMLHttpRequest.prototype.send;
+    }
+    if (typeof window.__cggOrigFetch === "function") {
+      const oFetch = window.__cggOrigFetch;
       window.fetch = function (...args) {
-        const u = typeof args[0] === "string" ? args[0] : args[0]?.url || "";
+        const req = args[0];
+        const u = typeof req === "string" ? req : req?.url || "";
+        const init = args[1] || {};
+        const r = shouldBlock(u, init.body);
+        if (r) {
+          net.blockedCount = Number(net.blockedCount || 0) + 1;
+          net.lastBlocked = { reason: r, at: Date.now() };
+          return Promise.reject(new DOMException(r, "AbortError"));
+        }
         const p = oFetch.apply(this, args);
         if (u && /UserInfoService\/GetUserInfo|RuntimeService\/(?:ListAssignments|CreateAssignment)/.test(u)) {
-          p.then((r) => { try { r.clone().text().then((t) => observe(u, r.status, t)).catch(() => {}); } catch {} }).catch(() => {});
+          p.then((res) => { try { res.clone().text().then((t) => observe(u, res.status, t)).catch(() => {}); } catch {} }).catch(() => {});
         }
         return p;
       };
     }
-    const oOpen = XMLHttpRequest.prototype.open;
-    const oSend = XMLHttpRequest.prototype.send;
+    const oOpen = window.__cggOrigXhrOpen;
+    const oSend = window.__cggOrigXhrSend;
     XMLHttpRequest.prototype.open = function (m, u, ...rest) {
       this.__cggUrl = typeof u === "string" ? u : "";
       return oOpen.call(this, m, u, ...rest);
     };
-    XMLHttpRequest.prototype.send = function (...args) {
+    XMLHttpRequest.prototype.send = function (body, ...rest) {
+      const r = shouldBlock(this.__cggUrl, body);
+      if (r) {
+        net.blockedCount = Number(net.blockedCount || 0) + 1;
+        net.lastBlocked = { reason: r, at: Date.now() };
+        const self = this;
+        try {
+          Object.defineProperty(self, "readyState", { configurable: true, get: () => 4 });
+          Object.defineProperty(self, "status", { configurable: true, get: () => 0 });
+          Object.defineProperty(self, "statusText", { configurable: true, get: () => "" });
+          Object.defineProperty(self, "responseText", { configurable: true, get: () => "" });
+          Object.defineProperty(self, "response", { configurable: true, get: () => "" });
+        } catch {}
+        setTimeout(() => {
+          try { self.dispatchEvent(new Event("readystatechange")); } catch {}
+          try { self.dispatchEvent(new ProgressEvent("error")); } catch {}
+          try { self.dispatchEvent(new ProgressEvent("loadend")); } catch {}
+        }, 0);
+        return;
+      }
       if (this.__cggUrl && /UserInfoService\/GetUserInfo|RuntimeService\/(?:ListAssignments|CreateAssignment)/.test(this.__cggUrl)) {
         this.addEventListener("load", () => { try { observe(this.__cggUrl, this.status, typeof this.responseText === "string" ? this.responseText : ""); } catch {} });
       }
-      return oSend.apply(this, args);
+      return oSend.call(this, body, ...rest);
     };
+    if (!window.__cggBridgeListenersV201) {
+      window.__cggBridgeListenersV201 = true;
+      document.addEventListener("cgg:set-guard", () => {
+        try {
+          const next = JSON.parse(document.documentElement.getAttribute("data-cgg-guard") || "{}");
+          guard.mode = next.mode || "off";
+          guard.allowedModel = next.allowedModel || "";
+          guard.allowedShape = Number(next.allowedShape || 0);
+          guard.at = Date.now();
+        } catch {}
+      });
+      document.addEventListener("cgg:action", async () => {
+        let out = { ok: false, error: "unknown" };
+        try {
+          const req = JSON.parse(document.documentElement.getAttribute("data-cgg-action") || "{}");
+          const k = document.querySelector("colab-connect-button")?.notebook?.getKernel?.() || null;
+          if (req.cmd === "listSessions") {
+            if (!k?.listNotebookSessions) out = { ok: false, error: "no_kernel_api" };
+            else {
+              const list = await k.listNotebookSessions();
+              const cur = k.getCurrentSession ? k.getCurrentSession() : null;
+              out = {
+                ok: true,
+                sessions: (Array.isArray(list) ? list : []).map((s) => {
+                  const tun = s?.tunnelEndpoint || {};
+                  const acc = s?.accelerator && typeof s.accelerator === "object" ? s.accelerator : {};
+                  return {
+                    title: String(s?.title || ""),
+                    model: String(tun.acceleratorModel || acc.model || ""),
+                    accel: String(tun.accelerator || acc.display_name || acc.name || ""),
+                    shape: String(tun.shape || ""),
+                    managedId: String(tun.managedId || ""),
+                    isCurrent: Boolean(cur && ((s.equals && s.equals(cur)) || (tun.managedId && cur.tunnelEndpoint?.managedId === tun.managedId))),
+                  };
+                }),
+              };
+            }
+          } else if (req.cmd === "unassignCurrent") {
+            if (!k?.unassignCurrentVm) out = { ok: false, error: "no_kernel_api" };
+            else {
+              await k.unassignCurrentVm({ skipConfirm: true });
+              try { k.disconnect?.(true); } catch {}
+              try { k.setState?.("connect"); } catch {}
+              out = { ok: true };
+            }
+          } else if (req.cmd === "abortConnecting") {
+            if (k) {
+              try { k.disconnect?.(true); } catch {}
+              try { k.setState?.("connect"); } catch {}
+            }
+            out = { ok: true, kernelState: k?.getState ? String(k.getState()) : "" };
+          }
+        } catch (e) {
+          out = { ok: false, error: e?.message || String(e) };
+        }
+        try {
+          document.documentElement.setAttribute("data-cgg-action-res", JSON.stringify(out));
+          document.dispatchEvent(new CustomEvent("cgg:action-done"));
+        } catch {}
+      });
+    }
   }
 
   const PREF_DEFAULTS = {
     rotation: ["H100", "G4", "A100"],
+    a100Shape: "both", // "both" | "s" | "hm"
     intervalMin: 3,
     maxAttempts: 0,
     waitSec: 55,
@@ -125,6 +249,7 @@ while True:
   let prefs = { ...PREF_DEFAULTS };
   let S = loadSession();
   let internalDialogOpen = false;
+  let lastBlockedReportedAt = 0;
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   const TITLE_SEP = "｜";
@@ -186,10 +311,10 @@ while True:
   function addLog(msg) {
     S.statusText = msg;
     S.log.unshift(`[${new Date().toLocaleTimeString()}] ${msg}`);
-    S.log = S.log.slice(0, 60);
+    S.log = S.log.slice(0, 80);
     saveSession();
     render();
-    console.log("[Colab抢卡助手 v1.2]", msg);
+    console.log("[Colab抢卡助手 v2.0]", msg);
   }
 
   function sendExtMsg(payload) {
@@ -223,7 +348,48 @@ while True:
     }
   }
 
-  // ---------------- MAIN 世界桥接与回退探测 ----------------
+  // ---------------- MAIN 世界桥接：状态读取、防降级守卫、内核动作 ----------------
+  function setGuard(mode, allowedModel = "", allowedShape = 0) {
+    try {
+      document.documentElement.setAttribute(
+        "data-cgg-guard",
+        JSON.stringify({ mode, allowedModel, allowedShape })
+      );
+      document.dispatchEvent(new CustomEvent("cgg:set-guard"));
+    } catch {}
+  }
+
+  async function bridgeAction(cmd, params = {}, timeoutMs = 6000) {
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = (res) => {
+        if (done) return;
+        done = true;
+        document.removeEventListener("cgg:action-done", onDone);
+        clearTimeout(timer);
+        resolve(res);
+      };
+      const onDone = () => {
+        try {
+          const raw = document.documentElement.getAttribute("data-cgg-action-res");
+          document.documentElement.removeAttribute("data-cgg-action-res");
+          finish(raw ? JSON.parse(raw) : { ok: false, error: "empty" });
+        } catch {
+          finish({ ok: false, error: "parse_error" });
+        }
+      };
+      const timer = setTimeout(() => finish({ ok: false, error: "timeout" }), timeoutMs);
+      document.addEventListener("cgg:action-done", onDone);
+      try {
+        document.documentElement.removeAttribute("data-cgg-action-res");
+        document.documentElement.setAttribute("data-cgg-action", JSON.stringify({ cmd, ...params }));
+        document.dispatchEvent(new CustomEvent("cgg:action"));
+      } catch {
+        finish({ ok: false, error: "dispatch_failed" });
+      }
+    });
+  }
+
   function inspectMainDirect() {
     const extract = (root, depth = 3, seen = new WeakSet()) => {
       if (!root || typeof root !== "object" || seen.has(root) || depth < 0) return null;
@@ -268,6 +434,7 @@ while True:
       });
     }
 
+    const btn = document.querySelector("colab-connect-button");
     let current = null;
     for (const sel of ["colab-connect-button", "colab-sessions-dialog", "colab-usage-display", "colab-status-bar"]) {
       const el = document.querySelector(sel);
@@ -276,7 +443,19 @@ while True:
         if (current && (current.model || current.managedId)) break;
       }
     }
-    return { sessions, current, net: window.__cggNet || null };
+    let kernelState = "";
+    try {
+      const k = btn?.notebook?.getKernel?.();
+      if (k?.getState) kernelState = String(k.getState() || "");
+    } catch {}
+    return {
+      sessions,
+      current,
+      connectState: btn?.connectState ? String(btn.connectState) : "",
+      kernelState,
+      net: window.__cggNet || null,
+      guard: window.__cggGuard || null,
+    };
   }
 
   function inspectBridge() {
@@ -290,7 +469,7 @@ while True:
     return inspectMainDirect();
   }
 
-  // ---------------- Shadow-DOM 感知选择器 ----------------
+  // ---------------- 嵌套 Shadow-DOM 感知选择器 ----------------
   function deepAll(sel, root = document, out = []) {
     if (root.nodeType === 1 && root.shadowRoot) deepAll(sel, root.shadowRoot, out);
     root.querySelectorAll(sel).forEach((e) => out.push(e));
@@ -318,16 +497,45 @@ while True:
     return t.replace(/\s+/g, " ").trim();
   }
 
-  const textOf = (el) =>
-    el ? ((el.shadowRoot ? el.shadowRoot.textContent : "") + " " + el.textContent).replace(/\s+/g, " ").trim() : "";
+  function deepText(root, maxLen = 4000) {
+    if (!root) return "";
+    let out = "";
+    const walk = (n) => {
+      if (!n || out.length >= maxLen) return;
+      if (n.nodeType === 3) {
+        const s = n.textContent.replace(/\s+/g, " ").trim();
+        if (s) out += (out ? " " : "") + s;
+        return;
+      }
+      if (n.nodeType !== 1 && n.nodeType !== 11) return;
+      if (n.tagName === "STYLE" || n.tagName === "SCRIPT") return;
+      if (n.shadowRoot) walk(n.shadowRoot);
+      for (const c of n.childNodes) walk(c);
+    };
+    walk(root);
+    return out;
+  }
+
+  const textOf = (el) => deepText(el);
+
+  const BTN_SEL = "button, md-text-button, md-filled-button, md-outlined-button, md-icon-button, mwc-button, [role=button], [role=menuitem]";
+
+  function matchControlText(el, re) {
+    if (re.test(ownText(el))) return true;
+    if (el.matches?.(BTN_SEL)) {
+      const t = textOf(el);
+      if (t && t.length <= 40 && re.test(t)) return true;
+    }
+    return false;
+  }
 
   function findIn(root, re) {
-    const hits = deepAll("*", root).filter((e) => !e.closest?.("#cgg-root") && re.test(ownText(e)) && onScreen(e));
+    const hits = deepAll("*", root).filter((e) => !e.closest?.("#cgg-root") && matchControlText(e, re) && onScreen(e));
     return hits.length ? hits[hits.length - 1] : null;
   }
 
   function findFirstIn(root, re) {
-    const hits = deepAll("*", root).filter((e) => !e.closest?.("#cgg-root") && re.test(ownText(e)) && onScreen(e));
+    const hits = deepAll("*", root).filter((e) => !e.closest?.("#cgg-root") && matchControlText(e, re) && onScreen(e));
     return hits.length ? hits[0] : null;
   }
 
@@ -357,10 +565,7 @@ while True:
     }
   }
 
-  const clickable = (el) =>
-    (el?.closest &&
-      el.closest("button, md-text-button, md-filled-button, md-outlined-button, md-icon-button, mwc-button, [role=button], [role=menuitem]")) ||
-    el;
+  const clickable = (el) => (el?.closest && el.closest(BTN_SEL)) || el;
 
   const pressEscape = () =>
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, composed: true }));
@@ -377,22 +582,37 @@ while True:
     return null;
   }
 
-  // ---------------- Colab 状态与型号识别（兼容 2026 顶栏 + 经典底栏 + MAIN 桥接） ----------------
+  // ---------------- Colab 状态与型号识别（直读属性 + 嵌套 Shadow DOM + MAIN 桥） ----------------
   function connText() {
     const b = document.querySelector("colab-connect-button");
     if (!b) return "";
-    const aria = deepAll("[aria-label], [title]", b)
-      .map((e) => (e.getAttribute("aria-label") || "") + " " + (e.getAttribute("title") || ""))
+    const aria = deepAll("[aria-label], [title], [tooltiptext], [message]", b)
+      .map(
+        (e) =>
+          (e.getAttribute("aria-label") || "") +
+          " " +
+          (e.getAttribute("title") || "") +
+          " " +
+          (e.getAttribute("tooltiptext") || "") +
+          " " +
+          (e.getAttribute("message") || "")
+      )
       .join(" ");
-    return (textOf(b) + " " + aria).replace(/\s+/g, " ").trim();
+    return (deepText(b) + " " + aria).replace(/\s+/g, " ").trim();
   }
 
   function connBtnVisibleText() {
     const b = document.querySelector("colab-connect-button");
-    return b ? textOf(b) : "";
+    return b ? deepText(b) : "";
   }
 
   function connState() {
+    const br = inspectBridge();
+    if (br?.connectState) {
+      if (br.connectState === "connected") return "connected";
+      if (br.connectState === "connecting" || br.connectState === "restarting") return "connecting";
+      if (br.connectState === "disconnected") return "disconnected";
+    }
     const vis = connBtnVisibleText();
     const full = connText();
     if (!vis && !full) return "unknown";
@@ -425,7 +645,6 @@ while True:
   function assignedGpu() {
     if (connState() !== "connected") return "";
 
-    // 1. 优先读取 MAIN 世界真实运行时组件状态
     const bridge = inspectBridge();
     if (bridge?.current) {
       if (bridge.current.model) return normalizeModel(bridge.current.model);
@@ -433,12 +652,10 @@ while True:
       if (idMatch) return normalizeModel(idMatch[1].toUpperCase());
     }
 
-    // 2. 读取 2026 新版右上角 colab-connect-button 连接态文本 / aria-label
     const ct = connText();
     const mTop = ct.match(KNOWN_GPU_RE);
     if (mTop) return normalizeModel(mTop[1]);
 
-    // 3. 读取经典底部状态栏按钮（兼容 "A100（Python 3）"、"T4 高 RAM（Python 3）" 等中英文格式）
     for (const el of deepAll("button, [role=button]")) {
       if (el.closest?.("#cgg-root")) continue;
       const m = textOf(el).match(/^(.+?)\s*[（(]Python\s*3[）)]$/i);
@@ -448,7 +665,6 @@ while True:
       }
     }
 
-    // 4. 读取右侧资源监控面板（若已打开）
     const usage = document.querySelector("colab-usage-display");
     if (usage) {
       const mUsage = textOf(usage).match(KNOWN_GPU_RE);
@@ -460,7 +676,7 @@ while True:
   }
 
   async function waitAssignedGpu(ms = 6000) {
-    for (const end = Date.now() + ms; Date.now() < end; await sleep(400)) {
+    for (const end = Date.now() + ms; Date.now() < end; await sleep(350)) {
       const g = assignedGpu();
       if (g) return g;
     }
@@ -489,8 +705,9 @@ while True:
     const uniq = [];
     for (const el of candidates) {
       if (el.closest?.("#cgg-root")) continue;
-      if (internalDialogOpen && el.closest?.("colab-sessions-dialog")) continue;
-      if (el.tagName === "COLAB-SESSIONS-DIALOG" && internalDialogOpen) continue;
+      if (internalDialogOpen && (el.id === "sessions-dialog" || el.closest?.("#sessions-dialog") || el.closest?.("colab-sessions-dialog") || el.tagName === "COLAB-SESSIONS-DIALOG")) {
+        continue;
+      }
       const isOpen =
         el.open === true ||
         el.hasAttribute?.("open") ||
@@ -512,13 +729,20 @@ while True:
     }
     const d = activeDialogs()[0];
     if (!d) return null;
-    const text = textOf(d).slice(0, 220);
+    const text = textOf(d).slice(0, 260);
     if (!text) return null;
-    // 忽略我们自己正在操作的「更改运行时类型」或「管理会话」窗口
     if (/^(更改运行时类型|Change runtime type|正在进行的会话|Active sessions)/i.test(text)) return null;
 
     if (/captcha|机器人|robot|人机验证|verify you are human/i.test(text)) {
       return { kind: "captcha", text: text.slice(0, 120), el: d };
+    }
+    // 无害的 Colab 浏览器通知提示框，直接归类为可安全点「不」关闭，不暂停抢卡
+    if (/启用浏览器通知|browser notifications|在“设置”中启用/i.test(text)) {
+      return { kind: "benign_notice", text: text.slice(0, 120), el: d };
+    }
+    // 切换运行时属性时的会话终止警告弹窗（仅当本插件连接或主动释放时确认）
+    if (d.classList?.contains("dismiss-runtime-warning") || /更改运行时属性可能会终止当前会话|Changing runtime attributes may terminate/i.test(text)) {
+      return { kind: "runtime_warning", text: text.slice(0, 120), el: d };
     }
     if (/太多有效会话|有效会话过多|too many active sessions|terminate other sessions|管理有效会话/i.test(text)) {
       return { kind: "too_many_sessions", text: text.slice(0, 120), el: d };
@@ -526,8 +750,11 @@ while True:
     if (/计算单元不足|没有计算单元|out of compute units|insufficient compute units|购买更多计算单元/i.test(text)) {
       return { kind: "quota", text: text.slice(0, 120), el: d };
     }
-    // 注意：Colab 标准无库存弹窗含「无法连接到 GPU 后端 + 由于用量限制」，必须优先识别为 unavailable 而非账户封限！
-    if (/无法连接到\s*GPU|无法连接.*后端|cannot connect to gpu|can't connect to gpu|不可用|unavailable|not available|没有可用的|out of capacity|暂缺/i.test(text)) {
+    if (/无法连接到\s*GPU|无法连接.*后端|无法分配后端|cannot connect to gpu|can't connect to gpu|不可用|unavailable|not available|没有可用的|out of capacity|暂缺/i.test(text)) {
+      return { kind: "unavailable", text: text.slice(0, 120), el: d };
+    }
+    const blkAt = inspectBridge()?.net?.lastBlocked?.at || 0;
+    if (S.running && blkAt && Date.now() - blkAt < 5000 && /无法连接|连接失败|error|aborted|network/i.test(text)) {
       return { kind: "unavailable", text: text.slice(0, 120), el: d };
     }
     if (/使用限制|用量限制|usage limit|配额|quota exceeded/i.test(text)) {
@@ -539,31 +766,57 @@ while True:
     return { kind: "unknown", text: text.slice(0, 120), el: d };
   }
 
+  function closeMdDialog(dlg, action = "cancel") {
+    if (!dlg) return;
+    try {
+      if (typeof dlg.close === "function") dlg.close(action);
+    } catch {}
+  }
+
   function dismissSafe(dlg) {
     if (!dlg) return false;
-    // 严格优先点击「取消 / 关闭」，绝不在「是否改连无 GPU 运行时？」弹窗上误点「确定 / OK」
     const cancelBtn =
       findFirstIn(dlg, /^(取消|关闭|不|否|Cancel|Close|Dismiss|No)$/i) ||
       findIn(dlg, /^(取消|关闭|Cancel|Close|Dismiss)$/i);
     if (cancelBtn) {
-      fire(clickable(cancelBtn));
+      const target = clickable(cancelBtn);
+      fire(target);
+      setTimeout(() => { if (dlg.open !== false) closeMdDialog(dlg, "cancel"); }, 180);
       return true;
     }
     const dlgText = textOf(dlg);
     if (/没有\s*GPU|不带\s*GPU|不使用\s*GPU|without\s+(a\s+)?gpu/i.test(dlgText)) {
+      closeMdDialog(dlg, "cancel");
       pressEscape();
       return true;
     }
     const okBtn = findIn(dlg, /^(知道了|确定|好|OK|Got it)$/i);
     if (okBtn) {
-      fire(clickable(okBtn));
+      const target = clickable(okBtn);
+      fire(target);
+      setTimeout(() => { if (dlg.open !== false) closeMdDialog(dlg, "ok"); }, 180);
       return true;
     }
+    closeMdDialog(dlg, "cancel");
     pressEscape();
     return false;
   }
 
-  // ---------------- Colab 菜单动作与「号内现有卡检测」 ----------------
+  function confirmWarningDialog(dlg) {
+    if (!dlg) return false;
+    const okBtn =
+      dlg.querySelector?.('md-filled-button[value="ok"], [dialogaction="ok"], [value="ok"]') ||
+      findIn(dlg, /^(确定|是|好|OK|Yes)$/i);
+    if (okBtn) {
+      const target = clickable(okBtn);
+      fire(target);
+      setTimeout(() => { if (dlg.open !== false) closeMdDialog(dlg, "ok"); }, 180);
+      return true;
+    }
+    return false;
+  }
+
+  // ---------------- Colab 菜单动作与无弹窗会话核查 ----------------
   async function openRuntimeMenuItem(re) {
     const menu = find(/^(代码执行程序|Runtime|运行时)$/);
     if (!menu) return "未找到顶部「代码执行程序 / Runtime」菜单";
@@ -582,8 +835,6 @@ while True:
     return "ok";
   }
 
-  // 探测浏览器到 Colab 后端接口（clients6.google.com）是否连通：代理/梯子规则漏配时这里会断开，
-  // 导致分配请求与会话列表全部失败，界面却看似正常。no-cors 请求网络正常时返回 opaque 响应，连接被断时抛 TypeError。
   async function backendReachable(timeoutMs = 6000) {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
@@ -604,39 +855,55 @@ while True:
 
   const NET_DOWN_MSG = "浏览器无法连接 Colab 后端（colab.clients6.google.com），请检查代理/梯子是否放行 *.clients6.google.com";
 
-  // 打开「管理会话」检查同账号是否已经占着高配 GPU
+  // 优先通过 kernel.listNotebookSessions() 静默查号内卡（零弹窗）；不可用时回退至 UI「管理会话」并确保关闭 md-dialog
   async function checkAccountSessions() {
     if (!(await backendReachable())) return { ok: false, error: NET_DOWN_MSG, sessions: [] };
+
+    const direct = await bridgeAction("listSessions", {}, 5000);
+    if (direct.ok && Array.isArray(direct.sessions)) {
+      return { ok: true, sessions: direct.sessions, via: "kernel" };
+    }
+
     internalDialogOpen = true;
     try {
       const r = await openRuntimeMenuItem(/^(管理会话|Manage sessions)$/i);
       if (r !== "ok") return { ok: false, error: r, sessions: [] };
 
-      let dlg = null;
-      for (const end = Date.now() + 4000; Date.now() < end; await sleep(200)) {
-        dlg = document.querySelector("colab-sessions-dialog");
-        if (dlg && onScreen(dlg, 80, 40)) break;
+      let inner = null;
+      let outer = null;
+      for (const end = Date.now() + 4500; Date.now() < end; await sleep(200)) {
+        outer = document.querySelector("md-dialog#sessions-dialog");
+        inner = document.querySelector("colab-sessions-dialog");
+        if (inner && inner.finishedLoading === true) break;
       }
-      await sleep(900); // 等待 ListAssignments 填充会话行
+      await sleep(300);
 
       let sessions = inspectBridge()?.sessions || [];
-      if (!sessions.length && dlg?.shadowRoot) {
-        dlg.shadowRoot.querySelectorAll("colab-session").forEach((cs) => {
+      if (!sessions.length && inner?.shadowRoot) {
+        inner.shadowRoot.querySelectorAll("colab-session").forEach((cs) => {
           const title = cs.shadowRoot?.querySelector(".session-title")?.textContent?.trim() || "未知笔记本";
           const accel = cs.querySelector(".accel-column")?.textContent?.trim() || "";
           sessions.push({ title, model: "", accel, shape: "", managedId: "", isCurrent: false });
         });
       }
 
-      if (dlg) {
-        const closeBtn = findIn(dlg, /^(关闭|取消|Close|Cancel|Done)$/i);
-        if (closeBtn) fire(clickable(closeBtn));
-        else pressEscape();
+      const hostDlg = outer || dialogOf(inner) || inner;
+      if (hostDlg) {
+        const closeBtn =
+          hostDlg.querySelector?.('md-filled-button[value="cancel"], [dialogaction="cancel"], [value="cancel"]') ||
+          findIn(hostDlg, /^(关闭|取消|Close|Cancel|Done)$/i);
+        if (closeBtn) {
+          const t = clickable(closeBtn);
+          fire(t);
+          t.click?.();
+        }
+        await sleep(150);
+        closeMdDialog(hostDlg, "cancel");
       } else {
         pressEscape();
       }
-      await sleep(500);
-      return { ok: true, sessions };
+      await sleep(350);
+      return { ok: true, sessions, via: "dialog" };
     } finally {
       internalDialogOpen = false;
     }
@@ -648,14 +915,15 @@ while True:
     A100: /^A100(\s*GPU)?$/i,
   };
 
-  async function setRuntimeType(type) {
-    // 若当前处于未连接状态，且顶栏连接按钮已经明确指向该卡型，可直接省去弹窗切换
+  async function setRuntimeType(type, desiredShape = "hm") {
+    // 仅当当前未连接且顶栏连接按钮已经精确匹配目标型号与内存规格时，才跳过打开弹窗
     if (connState() === "disconnected") {
       const btnVis = connBtnVisibleText();
+      const hasHighRam = /\b高\s*RAM\b|High-RAM/i.test(btnVis);
       if (
         (type === "H100" && /\bH100\b/i.test(btnVis)) ||
         (type === "G4" && /\bG4\b/i.test(btnVis)) ||
-        (type === "A100" && /\bA100\b/i.test(btnVis))
+        (type === "A100" && /\bA100\b/i.test(btnVis) && hasHighRam === (desiredShape === "hm"))
       ) {
         return { status: "ok", skippedDialog: true };
       }
@@ -684,9 +952,7 @@ while True:
     }
 
     if (radio && (radio.disabled || radio.getAttribute("aria-disabled") === "true")) {
-      const cancelBtn = findIn(dlg, /^(取消|Cancel)$/i);
-      if (cancelBtn) fire(clickable(cancelBtn));
-      else pressEscape();
+      dismissSafe(dlg);
       await sleep(300);
       return { status: "locked", msg: `当前账号未解锁「${type}」权限` };
     }
@@ -694,39 +960,55 @@ while True:
     fire(opt);
     if (radio && !radio.checked && radio.getAttribute("aria-checked") !== "true") {
       fire(radio);
-      radio.click?.();
     }
+    await sleep(220);
 
-    // 若「高 RAM / High-RAM」开关可用且未开启，顺手打开
-    const hrLabel = findIn(dlg, /^(高\s*RAM|High-RAM)$/i);
-    if (hrLabel) {
-      const p = parentOf(hrLabel);
-      const sw = p?.querySelector?.("md-switch, [role=switch], input[type=checkbox]");
-      if (sw && !sw.disabled && sw.getAttribute("aria-disabled") !== "true") {
-        const on = sw.selected === true || sw.checked === true || sw.getAttribute("aria-checked") === "true";
-        if (!on) fire(sw);
+    // 仅 A100 允许自主开关「高 RAM」（H100 / G4 固定强制高内存，switch 处于 disabled 状态）
+    if (type === "A100") {
+      const sw =
+        deepAll("md-switch, [role=switch]", dlg).find((e) => !e.closest?.("#cgg-root")) ||
+        (() => {
+          const hrLabel = findIn(dlg, /^(高\s*RAM|High-RAM)$/i);
+          return hrLabel ? parentOf(hrLabel)?.querySelector?.("md-switch, [role=switch], input[type=checkbox]") : null;
+        })();
+      if (sw && !sw.disabled && sw.getAttribute?.("aria-disabled") !== "true") {
+        const isOn = Boolean(sw.selected === true || sw.checked === true || sw.hasAttribute?.("selected") || sw.getAttribute?.("aria-checked") === "true");
+        const wantOn = desiredShape === "hm";
+        if (isOn !== wantOn) {
+          fire(sw);
+          await sleep(180);
+        }
       }
     }
 
-    await sleep(400);
-    const saveBtn = findIn(dlg, /^(保存|Save)$/i);
+    await sleep(250);
+    const saveBtn =
+      dlg.querySelector?.('md-filled-button[value="ok"], [dialogaction="ok"]') ||
+      findIn(dlg, /^(保存|Save)$/i);
     if (!saveBtn) {
-      pressEscape();
+      dismissSafe(dlg);
       return { status: "error", msg: "弹窗中未找到「保存 / Save」按钮" };
     }
-    fire(clickable(saveBtn));
-    await sleep(900);
+    const saveTarget = clickable(saveBtn);
+    fire(saveTarget);
+    await sleep(700);
 
-    // 若切换时存在本插件发起的旧连接，Colab 可能弹出「更改运行时类型将终止当前会话」确认框
-    if (S.weConnected) {
-      const confirmDlg = activeDialogs()[0];
-      if (confirmDlg && /终止|断开|terminate|disconnect/i.test(textOf(confirmDlg))) {
-        const ok = findIn(confirmDlg, /^(确定|是|好|OK|Yes)$/i);
-        if (ok) fire(clickable(ok));
-        await sleep(900);
+    // 若切换触发会话警告确认框且属于本脚本管控范围，自动点「确定」消除，避免弹窗堆积
+    for (let k = 0; k < 3; k++) {
+      const warn = activeDialogs().find(
+        (d) =>
+          d.classList?.contains("dismiss-runtime-warning") ||
+          /更改运行时属性可能会终止当前会话|Changing runtime attributes/i.test(textOf(d))
+      );
+      if (!warn) break;
+      if (S.weConnected || connState() === "disconnected") {
+        confirmWarningDialog(warn);
+        await sleep(500);
+      } else {
+        break;
       }
     }
-    await sleep(600);
+    await sleep(400);
     return { status: "ok" };
   }
 
@@ -739,11 +1021,23 @@ while True:
   }
 
   async function disconnectAndDelete() {
+    if (connState() === "disconnected") return "ok";
+
+    const direct = await bridgeAction("unassignCurrent", {}, 6000);
+    if (direct.ok) {
+      for (let i = 0; i < 12; i++) {
+        if (connState() === "disconnected") return "ok";
+        await sleep(300);
+      }
+    }
+
     const r = await openRuntimeMenuItem(/^(断开连接并删除运行时|Disconnect and delete runtime)$/i);
     if (r !== "ok") return r;
     const yes = await waitFind(/^(是|确定|Yes|OK)$/i, 4000);
-    if (yes) fire(clickable(yes));
-    await sleep(2200);
+    if (yes) {
+      fire(clickable(yes));
+    }
+    await sleep(1800);
     return "ok";
   }
 
@@ -753,6 +1047,7 @@ while True:
   }
 
   function pauseGrab(reason, sticky = true) {
+    setGuard("off");
     S.running = false;
     S.watching = false;
     S.nextAt = 0;
@@ -764,6 +1059,7 @@ while True:
   }
 
   function stopAll(reason = "已手动停止") {
+    setGuard("off");
     S.running = false;
     S.watching = false;
     S.nextAt = 0;
@@ -774,6 +1070,7 @@ while True:
   }
 
   function onGrabSuccess(gpu) {
+    setGuard("off");
     S.running = false;
     S.nextAt = 0;
     S.grabbedGpu = gpu;
@@ -789,7 +1086,13 @@ while True:
     sendExtMsg({ type: "grabbed", gpu });
   }
 
+  async function abortColabLoopToCooldown() {
+    setGuard("cooldown");
+    await bridgeAction("abortConnecting", {}, 1500);
+  }
+
   function scheduleNext(reloadPage) {
+    setGuard("cooldown");
     const ms = prefs.intervalMin * 60000 * (0.8 + Math.random() * 0.4); // ±20% 随机抖动
     S.nextAt = Date.now() + ms;
     saveSession();
@@ -799,10 +1102,74 @@ while True:
     if (canReload) setTimeout(() => location.reload(), 1500);
   }
 
+  // 清除页面上的无害或积压确认弹窗（绝不自动点验证码或配额框）
+  async function handlePopup(b) {
+    if (!b) return "none";
+    if (b.kind === "captcha" || b.kind === "quota") {
+      pauseGrab(b.text);
+      return "paused";
+    }
+    if (b.kind === "too_many_sessions") {
+      dismissSafe(b.el);
+      pauseGrab("账号已有其它活跃会话占满配额，请先在「代码执行程序 → 管理会话」释放后再抢");
+      return "paused";
+    }
+    if (b.kind === "benign_notice") {
+      dismissSafe(b.el);
+      await sleep(300);
+      return "cleared";
+    }
+    if (b.kind === "runtime_warning") {
+      if (S.weConnected) {
+        confirmWarningDialog(b.el);
+        await sleep(400);
+        return "cleared";
+      }
+      pauseGrab("发现运行时切换确认弹窗，为保护现有任务已暂停");
+      return "paused";
+    }
+    if (b.kind === "unavailable") {
+      dismissSafe(b.el);
+      await sleep(300);
+      return "unavailable";
+    }
+    if (b.kind === "unknown") {
+      pauseGrab(`发现未识别弹窗：${b.text}`);
+      return "paused";
+    }
+    dismissSafe(b.el);
+    await sleep(300);
+    return "cleared";
+  }
+
+  // 构建本轮尝试队列（例如 A100 选择双试时自动拆为「标准RAM → 高RAM」）
+  function buildRoundTasks() {
+    const tasks = [];
+    for (const type of prefs.rotation) {
+      if (S.lockedTypes.includes(type)) continue;
+      if (type === "A100") {
+        const mode = prefs.a100Shape || "both";
+        if (mode === "s") {
+          tasks.push({ type: "A100", shape: "s", rpcShape: 1, label: "A100(标准RAM)" });
+        } else if (mode === "hm") {
+          tasks.push({ type: "A100", shape: "hm", rpcShape: 2, label: "A100(高RAM)" });
+        } else {
+          tasks.push({ type: "A100", shape: "s", rpcShape: 1, label: "A100(标准RAM)" });
+          tasks.push({ type: "A100", shape: "hm", rpcShape: 2, label: "A100(高RAM)" });
+        }
+      } else {
+        tasks.push({ type, shape: "hm", rpcShape: 1, label: type });
+      }
+    }
+    return tasks;
+  }
+
   // 单卡连接监测：返回 "grabbed" | "paused" | "stopped" | "next_card"
-  async function trySingleCard(type) {
+  async function trySingleCard(task) {
+    const { type, shape, rpcShape, label } = task;
     if (!S.running) return "stopped";
     if (!unlimited() && S.attempt >= prefs.maxAttempts) {
+      setGuard("off");
       S.running = false;
       saveSession();
       document.title = baseTitle();
@@ -811,27 +1178,16 @@ while True:
       return "stopped";
     }
 
-    const b0 = blocker();
-    if (b0) {
-      if (b0.kind === "captcha" || b0.kind === "quota") {
-        pauseGrab(b0.text);
-        return "paused";
-      }
-      if (b0.kind === "too_many_sessions") {
-        dismissSafe(b0.el);
-        pauseGrab("账号已有其它活跃会话占满配额，请先在「代码执行程序 → 管理会话」释放后再抢");
-        return "paused";
-      }
-      if (b0.kind === "unknown") {
-        pauseGrab(`发现未识别弹窗：${b0.text}`);
-        return "paused";
-      }
-      dismissSafe(b0.el);
-      await sleep(700);
+    for (let k = 0; k < 3; k++) {
+      const b0 = blocker();
+      if (!b0) break;
+      const res = await handlePopup(b0);
+      if (res === "paused") return "paused";
     }
 
+    // 开连前再次确保当前页没有残留的非目标运行时（例如 L4/T4）
     if (connState() === "connected") {
-      const gpu = await waitAssignedGpu(5000);
+      const gpu = await waitAssignedGpu(4000);
       if (matchesTarget(gpu, prefs.rotation)) {
         onGrabSuccess(gpu);
         return "grabbed";
@@ -840,19 +1196,25 @@ while True:
         pauseGrab(`当前页面已连接 ${gpu || "非目标运行时"}，为保护现有任务不会自动删除，请先手动断开`);
         return "paused";
       }
-      addLog(`释放上次降级分配的 ${gpu || "非目标卡"}…`);
+      addLog(`🧹 释放残留的非目标卡 ${gpu || "L4/T4/CPU"}…`);
       await disconnectAndDelete();
       S.weConnected = false;
       saveSession();
     }
 
+    // 若之前还处在 Colab 遗留的 connecting 状态，先复位为 disconnected 再切换卡型
+    if (connState() === "connecting") {
+      await abortColabLoopToCooldown();
+      for (let i = 0; i < 8 && connState() === "connecting"; i++) await sleep(200);
+    }
+
     S.attempt++;
     S.nextAt = 0;
     saveSession();
-    setTitle(`⏳#${S.attempt} ${type}`);
-    addLog(`第 ${attemptLabel()} 次（第 ${S.round} 轮）：尝试连接 ${type}…`);
+    setTitle(`⏳#${S.attempt} ${label}`);
+    addLog(`第 ${attemptLabel()} 次（第 ${S.round} 轮）：尝试连接 ${label}…`);
 
-    const sw = await setRuntimeType(type);
+    const sw = await setRuntimeType(type, shape);
     if (sw.status === "locked") {
       S.attempt--;
       if (!S.lockedTypes.includes(type)) S.lockedTypes.push(type);
@@ -861,8 +1223,15 @@ while True:
       return "next_card";
     }
     if (sw.status !== "ok") {
-      pauseGrab(`切换到 ${type} 失败：${sw.msg}`);
+      pauseGrab(`切换到 ${label} 失败：${sw.msg}`);
       return "paused";
+    }
+
+    // 开启精确拦截守卫：仅允许本次目标型号与规格，拦截 Colab 后台擅自回退 L4 / T4
+    setGuard("grab", type, rpcShape);
+    if (connState() === "connecting") {
+      await bridgeAction("abortConnecting", {}, 1200);
+      await sleep(200);
     }
 
     if (connState() !== "connecting" && connState() !== "connected") {
@@ -872,39 +1241,26 @@ while True:
       }
     }
     S.weConnected = true;
-    S.stats[type] = (S.stats[type] || 0) + 1;
+    S.stats[label] = (S.stats[label] || 0) + 1;
     saveSession();
 
     const start = Date.now();
     let sawConnecting = connState() === "connecting";
 
     while (S.running && Date.now() - start < prefs.waitSec * 1000) {
-      await sleep(2000);
+      await sleep(1600);
       const st = connState();
       if (st === "connecting") sawConnecting = true;
 
       const b = blocker();
       if (b) {
-        if (b.kind === "captcha" || b.kind === "quota") {
-          pauseGrab(b.text);
-          return "paused";
-        }
-        if (b.kind === "too_many_sessions") {
-          dismissSafe(b.el);
-          pauseGrab("Colab 提示有效会话过多（同账号已有其它高配卡在线），请先去「管理会话」检查");
-          return "paused";
-        }
-        if (b.kind === "unavailable") {
-          dismissSafe(b.el);
-          addLog(`${type} 当前无可用库存`);
-          await sleep(800);
+        const pr = await handlePopup(b);
+        if (pr === "paused") return "paused";
+        if (pr === "unavailable") {
+          addLog(`${label} 当前无可用库存`);
+          await abortColabLoopToCooldown();
           return "next_card";
         }
-        if (b.kind === "unknown") {
-          pauseGrab(`出现未知弹窗：${b.text}`);
-          return "paused";
-        }
-        dismissSafe(b.el);
       }
 
       if (st === "connected") {
@@ -913,55 +1269,70 @@ while True:
           onGrabSuccess(gpu);
           return "grabbed";
         }
-        addLog(`${type} 被降级为 ${gpu || "CPU/非目标卡"}，立即断开释放避免扣费…`);
+        addLog(`🛡️ ${label} 被降级为 ${gpu || "CPU/非目标卡"}，立即断开释放避免扣费…`);
         await disconnectAndDelete();
         S.weConnected = false;
         saveSession();
         return "next_card";
       }
 
-      // 0 延迟捕获后端 CreateAssignment 400 (AssignFailure [4])
-      const fail = inspectBridge()?.net?.lastAssignFail;
+      const br = inspectBridge();
+      const fail = br?.net?.lastAssignFail;
       if (fail && fail.at >= start) {
-        const ui = inspectBridge()?.net?.userInfo;
+        const ui = br?.net?.userInfo;
         const codeText = fail.code != null ? `AssignFailure [${fail.code}]` : `HTTP ${fail.status}`;
+        await abortColabLoopToCooldown();
+
         if (fail.code === 4 && ui && (ui.activeCount > 0 || ui.burnRate >= 8)) {
-          addLog(`⚠️ ${type} 返回 ${codeText}，且账号正消耗 ${ui.burnRate} CU/h，正在复检号内活跃卡…`);
+          addLog(`⚠️ ${label} 返回 ${codeText}，且账号正消耗 ${ui.burnRate} CU/h，正在复检号内活跃卡…`);
           const chk = await checkAccountSessions();
-          const high = chk.ok && chk.sessions.find((s) => !s.isCurrent && matchesTarget(normalizeModel(s.model) || s.managedId, ["H100", "G4", "A100"]));
-          if (high) {
-            const lbl = `${normalizeModel(high.model) || high.accel}${high.shape === "hm" ? " 高RAM" : ""}`;
-            pauseGrab(`后端返回 ${codeText}：号内「${high.title || "未知笔记本"}」正占着 ${lbl}，请先释放后再抢`);
-            return "paused";
+          if (chk.ok && chk.sessions.length) {
+            const high = chk.sessions.find((s) => matchesTarget(normalizeModel(s.model) || s.managedId, ["H100", "G4", "A100"]));
+            if (high) {
+              if (high.isCurrent) {
+                onGrabSuccess(normalizeModel(high.model));
+                return "grabbed";
+              }
+              const lbl = `${normalizeModel(high.model) || high.accel}${high.shape === "hm" ? " 高RAM" : ""}`;
+              pauseGrab(`后端返回 ${codeText}：号内「${high.title || "未知笔记本"}」正占着 ${lbl}，请先释放后再抢`);
+              return "paused";
+            }
           }
         }
-        addLog(`${type} 后端返回 ${codeText}（暂无可用库存），立即切换下一步`);
+        addLog(`${label} 后端返回 ${codeText}（暂无可用库存），立即切换下一步`);
         return "next_card";
       }
 
-      // 快速回落判定：已进入「连接中」后又直接跳回「未连接」，说明后端已拒单，不必傻等 55 秒
-      if (sawConnecting && Date.now() - start > 6000 && st === "disconnected") {
-        await sleep(1200);
+      // 若拦截守卫已阻断了 Colab 内部的降级回退，页面会瞬间退回 disconnected
+      const blk = br?.net?.lastBlocked;
+      if (blk && blk.at >= start && blk.at > lastBlockedReportedAt) {
+        lastBlockedReportedAt = blk.at;
+        addLog(`🛡️ ${blk.reason}`);
+      }
+
+      if (sawConnecting && Date.now() - start > 5000 && st === "disconnected") {
+        await sleep(900);
         const bAfter = blocker();
         if (!bAfter && connState() === "disconnected") {
-          addLog(`${type} 分配未成功（已回退至未连接）`);
+          addLog(`${label} 分配未成功（已拦截回退并复位）`);
           return "next_card";
         }
       }
     }
 
     if (!S.running) return "stopped";
+    await abortColabLoopToCooldown();
     if (!sawConnecting && !(await backendReachable())) {
       S.attempt--;
       saveSession();
-      addLog(`⚠️ ${type} 未发出有效分配：${NET_DOWN_MSG}（本次不计入尝试次数）`);
+      addLog(`⚠️ ${label} 未发出有效分配：${NET_DOWN_MSG}（本次不计入尝试次数）`);
       return "next_card";
     }
-    addLog(`${type} 在 ${prefs.waitSec} 秒内未完成分配，切换下一步`);
+    addLog(`${label} 在 ${prefs.waitSec} 秒内未完成分配，切换下一步`);
     return "next_card";
   }
 
-  // 执行整轮抢卡：同轮内依次尝试所有已勾选且已解锁的目标卡型
+  // 执行整轮抢卡：同轮内依次尝试所有目标卡型与规格
   async function runGrabRound() {
     if (!S.running) return;
 
@@ -969,11 +1340,30 @@ while True:
       return pauseGrab("Colab 页面 30 秒内未就绪（未找到菜单或连接按钮），请刷新页面重试");
     }
 
-    // 首轮启动前（或页面恢复后检测到账号仍有活跃会话消耗时）：自动核查「管理会话」
+    // 清理页面上遗留的无害通知弹窗
+    const bInit = blocker();
+    if (bInit && bInit.kind === "benign_notice") await handlePopup(bInit);
+
+    // 若当前已连接（例如冷却期后台接上了 L4/T4），先处理当前连接再继续
+    if (connState() === "connected") {
+      const curGpu = await waitAssignedGpu(4000);
+      if (matchesTarget(curGpu, prefs.rotation)) {
+        return onGrabSuccess(curGpu);
+      }
+      if (S.weConnected) {
+        addLog(`🧹 发现残留非目标卡 ${curGpu || "L4/T4"}，立即断开释放…`);
+        await disconnectAndDelete();
+        S.weConnected = false;
+        saveSession();
+      } else {
+        return pauseGrab(`当前页面已连接 ${curGpu || "非目标运行时"}，为保护现有任务不会自动删除`);
+      }
+    }
+
     const liveUi = inspectBridge()?.net?.userInfo;
     const needPreCheck = prefs.preCheckAccount && (!S.preChecked || (liveUi && liveUi.activeCount > 0));
     if (needPreCheck) {
-      addLog("🔎 正在检测账号「管理会话」中是否已有活跃卡…");
+      addLog("🔎 正在检测账号内是否已有活跃卡…");
       const res = await checkAccountSessions();
       if (!res.ok) {
         if (res.error === NET_DOWN_MSG) {
@@ -985,45 +1375,48 @@ while True:
         saveSession();
       }
       if (res.ok && res.sessions.length) {
-        const otherHigh = res.sessions.find((s) => {
-          if (s.isCurrent) return false;
-          const m = normalizeModel(s.model);
-          return matchesTarget(m, ["H100", "G4", "A100"]) || (!m && /GPU/i.test(s.accel) && matchesTarget(s.managedId, ["H100", "G4", "A100"]));
-        });
-        if (otherHigh) {
-          const label = `${normalizeModel(otherHigh.model) || otherHigh.accel}${otherHigh.shape === "hm" ? " 高RAM" : ""}`;
-          return pauseGrab(
-            `检测到号内已有活跃高配卡：「${otherHigh.title || "未知笔记本"}」(${label})！同账号最多同时持有 1 张高配卡，请直接使用或先去「管理会话」释放后再抢`
-          );
+        for (const s of res.sessions) {
+          const m = normalizeModel(s.model) || (/GPU/i.test(s.accel) ? normalizeModel(s.managedId) : "");
+          if (s.isCurrent) {
+            if (matchesTarget(m, prefs.rotation)) return onGrabSuccess(m);
+            if (S.weConnected) {
+              addLog(`🧹 检测到本页挂着残留 ${m || s.accel}，正在释放…`);
+              await disconnectAndDelete();
+              S.weConnected = false;
+              saveSession();
+            } else {
+              return pauseGrab(`当前页面已有活跃运行时（${m || s.accel}），为保护任务不会自动删除`);
+            }
+          } else if (matchesTarget(m, ["H100", "G4", "A100"])) {
+            const label = `${m || s.accel}${s.shape === "hm" ? " 高RAM" : ""}`;
+            return pauseGrab(
+              `检测到号内已有活跃高配卡：「${s.title || "未知笔记本"}」(${label})！同账号最多同时持有 1 张高配卡，请直接使用或先去「管理会话」释放后再抢`
+            );
+          }
         }
-        const summary = res.sessions
-          .map((s) => `${s.title || "未知笔记本"}(${normalizeModel(s.model) || s.accel || "CPU"})`)
-          .join("、");
-        addLog(`ℹ️ 号内现有会话：${summary}（无高配卡冲突，继续开抢）`);
       } else if (res.ok) {
         addLog("✅ 号内检测通过：当前无其它活跃 GPU 会话，开始抢卡！");
       }
     }
 
-    const candidates = prefs.rotation.filter((t) => !S.lockedTypes.includes(t));
-    if (!candidates.length) {
+    const tasks = buildRoundTasks();
+    if (!tasks.length) {
       return pauseGrab(`所选目标卡型（${prefs.rotation.join("/")}）在当前账号均未解锁，请检查订阅权限`);
     }
 
     S.round = (S.round || 0) + 1;
     saveSession();
 
-    for (let i = 0; i < candidates.length; i++) {
+    for (let i = 0; i < tasks.length; i++) {
       if (!S.running) return;
-      const type = candidates[i];
-      const outcome = await trySingleCard(type);
+      const task = tasks[i];
+      const outcome = await trySingleCard(task);
       if (outcome === "grabbed" || outcome === "paused" || outcome === "stopped") return;
 
-      // 同轮还有下一张候选卡时，短暂间隔 3.5 秒直接连试下一张！
-      const remaining = prefs.rotation.slice(prefs.rotation.indexOf(type) + 1).filter((t) => !S.lockedTypes.includes(t));
+      const remaining = tasks.slice(i + 1).filter((t) => !S.lockedTypes.includes(t.type));
       if (S.running && remaining.length > 0) {
-        addLog(`↻ 3.5 秒后继续同轮顺位尝试 ${remaining[0]}…`);
-        await sleep(3500);
+        addLog(`↻ 3 秒后顺位尝试 ${remaining[0].label}…`);
+        await sleep(3000);
       }
     }
 
@@ -1032,7 +1425,33 @@ while True:
     if (!unlockedAfter.length) {
       return pauseGrab(`所选目标卡型（${prefs.rotation.join("/")}）在当前账号均未解锁`);
     }
-    scheduleNext(true);
+    scheduleNext(false); // v2.0 已内置 MAIN 世界防降级守卫，无需频繁刷新清掉已注入脚本
+  }
+
+  // 冷却期哨兵：防止在途请求突然连上 L4/T4 白烧钱，或错过刚成功连上的高配卡
+  let lastCooldownCheck = 0;
+  async function cooldownTick() {
+    if (!S.running || loopBusy || !(S.nextAt > Date.now())) return;
+    const now = Date.now();
+    if (now - lastCooldownCheck < 2500) return;
+    lastCooldownCheck = now;
+
+    if (connState() === "connected") {
+      loopBusy = true;
+      try {
+        const gpu = await waitAssignedGpu(4000);
+        if (matchesTarget(gpu, prefs.rotation)) {
+          onGrabSuccess(gpu);
+        } else if (S.weConnected) {
+          addLog(`🛡️ 冷却期检测到意外连接 ${gpu || "L4/T4"}，立即自动释放防扣费…`);
+          await disconnectAndDelete();
+          S.weConnected = false;
+          saveSession();
+        }
+      } finally {
+        loopBusy = false;
+      }
+    }
   }
 
   // 防闲置看护（实时计时、20 分钟空闲提醒、意外掉线告警）
@@ -1080,7 +1499,7 @@ while True:
   let loopBusy = false;
   let viewCache = { at: 0, conn: "unknown", gpu: "" };
   function cachedView() {
-    if (Date.now() - viewCache.at > 3000) viewCache = { at: Date.now(), conn: connState(), gpu: assignedGpu() };
+    if (Date.now() - viewCache.at > 2000) viewCache = { at: Date.now(), conn: connState(), gpu: assignedGpu() };
     return viewCache;
   }
 
@@ -1095,23 +1514,23 @@ while True:
     if (loopBusy) return;
     loopBusy = true;
     try {
-      addLog("🔎 正在打开「管理会话」检查账号内活跃卡…");
+      addLog("🔎 正在检查账号内活跃会话…");
       const res = await checkAccountSessions();
       if (!res.ok) {
         addLog(`❌ 检查失败：${res.error}`);
         return;
       }
       if (!res.sessions.length) {
-        addLog("✅ 号内当前没有任何活跃运行时会话（0 张卡在线），可放心开抢！");
+        addLog(`✅ 号内当前没有任何活跃运行时会话（0 张卡在线，方式：${res.via}），可放心开抢！`);
         return;
       }
       const lines = res.sessions.map((s, idx) => {
         const m = normalizeModel(s.model) || s.accel || "CPU";
-        const ram = s.shape === "hm" ? " · 高RAM" : "";
+        const ram = s.shape === "hm" ? " · 高RAM" : s.shape === "s" ? " · 标准RAM" : "";
         const cur = s.isCurrent ? " [当前页]" : "";
         return `  ${idx + 1}. ${s.title || "未知笔记本"} — ${m}${ram}${cur}`;
       });
-      addLog(`🔎 检测到号内有 ${res.sessions.length} 个活跃会话：\n${lines.join("\n")}`);
+      addLog(`🔎 检测到号内有 ${res.sessions.length} 个活跃会话（${res.via}）：\n${lines.join("\n")}`);
     } finally {
       loopBusy = false;
     }
@@ -1123,22 +1542,22 @@ while True:
     const st = connState();
     const gpu = assignedGpu();
     const b = blocker();
-    const bridgeOk = Boolean(inspectBridge());
+    const br = inspectBridge();
     backendReachable().then((ok) => addLog(`${ok ? "✅" : "❌"} Colab 后端连通性：${ok ? "正常" : NET_DOWN_MSG}`));
     const lines = [
       `${menu ? "✅" : "❌"} 顶部「代码执行程序 / Runtime」菜单`,
-      `${btn ? "✅" : "❌"} 右上角连接按钮（文字：${connBtnVisibleText().slice(0, 32) || "无"}）`,
-      `${st !== "unknown" ? "✅" : "❌"} 连接状态：${st}`,
+      `${btn ? "✅" : "❌"} 右上角连接按钮（状态：${st}）`,
       `${st !== "connected" || gpu ? "✅" : "❌"} 当前连接型号：${gpu || (st === "connected" ? "未识别" : "未连接")}`,
-      `${bridgeOk ? "✅" : "⚠️"} MAIN 状态桥：${IS_EXT ? "扩展模式" : "独立注入模式"}`,
+      `${br ? "✅" : "⚠️"} MAIN 桥接与防降级守卫：已就绪（已拦回退 ${br?.net?.blockedCount || 0} 次）`,
       `${b ? "⚠️" : "✅"} 弹窗检测：${b ? b.kind + " - " + b.text.slice(0, 40) : "无异常弹窗"}`,
     ];
-    addLog("🔍 自检结果 (v1.2.0)：\n" + lines.join("\n"));
+    addLog("🔍 自检结果 (v2.0.1)：\n" + lines.join("\n"));
   }
 
   window.__cggTimerId = setInterval(async () => {
     render();
     watchTick();
+    await cooldownTick();
     if (S.running && !loopBusy && S.nextAt > 0 && Date.now() >= S.nextAt) {
       loopBusy = true;
       try {
@@ -1149,29 +1568,37 @@ while True:
     }
   }, 1000);
 
-  // ---------------- 中文悬浮窗 UI (v1.2.0) ----------------
+  // ---------------- 中文悬浮窗 UI (v2.0.0) ----------------
   const root = document.createElement("div");
   root.id = "cgg-root";
-  root.dataset.ver = "1.2.0";
+  root.dataset.ver = "2.0.1";
   root.style.cssText =
-    "position:fixed;left:18px;bottom:18px;z-index:2147483647;width:316px;background:#ffffff;color:#1f2328;" +
+    "position:fixed;left:18px;bottom:18px;z-index:2147483647;width:324px;background:#ffffff;color:#1f2328;" +
     "border:1px solid #d0d7de;border-radius:12px;box-shadow:0 8px 24px rgba(0,0,0,.16);" +
     "font:12.5px/1.45 system-ui,-apple-system,'Microsoft YaHei',sans-serif;user-select:none;";
   root.innerHTML = `
     <div id="cgg-hdr" style="display:flex;justify-content:space-between;align-items:center;padding:9px 12px;background:#f6f8fa;border-bottom:1px solid #eaeef2;border-radius:12px 12px 0 0;cursor:move;">
-      <strong style="font-size:13px;">⚡ Colab GPU 抢卡助手 <span style="font-weight:400;font-size:11px;color:#57606a;">v1.2</span></strong>
+      <strong style="font-size:13px;">⚡ Colab GPU 抢卡助手 <span style="font-weight:400;font-size:11px;color:#0969da;">v2.0</span></strong>
       <div>
         <span id="cgg-min" title="折叠 / 展开" style="cursor:pointer;padding:2px 6px;color:#57606a;font-weight:bold;">—</span>
       </div>
     </div>
     <div id="cgg-body" style="padding:10px 12px;">
-      <div style="margin-bottom:6px;font-weight:600;color:#24292f;">目标卡型（同轮顺位连试）</div>
-      <div style="display:flex;gap:12px;margin-bottom:8px;">
+      <div style="margin-bottom:5px;font-weight:600;color:#24292f;">目标卡型（同轮顺位连试 · 自动防降级）</div>
+      <div style="display:flex;gap:12px;margin-bottom:7px;">
         <label style="cursor:pointer;"><input type="checkbox" data-t="H100"> H100</label>
         <label style="cursor:pointer;"><input type="checkbox" data-t="G4"> G4 (96G)</label>
         <label style="cursor:pointer;"><input type="checkbox" data-t="A100"> A100</label>
       </div>
-      <div style="display:flex;gap:10px;margin-bottom:8px;">
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:7px;font-size:12px;">
+        <span style="color:#444;">A100 内存策略</span>
+        <select id="cgg-a100-shape" style="padding:2px 6px;border:1px solid #d0d7de;border-radius:4px;background:#fff;font-size:12px;">
+          <option value="both">标准 + 高RAM 双试 (推荐)</option>
+          <option value="s">仅标准 RAM (~9.6 CU/h)</option>
+          <option value="hm">仅高 RAM (~13.1 CU/h)</option>
+        </select>
+      </div>
+      <div style="display:flex;gap:10px;margin-bottom:7px;">
         <label style="flex:1;display:flex;justify-content:space-between;align-items:center;">
           <span>轮次间隔(分≥2)</span>
           <input id="cgg-int" type="number" min="2" max="60" style="width:46px;padding:2px 4px;border:1px solid #d0d7de;border-radius:4px;">
@@ -1181,11 +1608,11 @@ while True:
           <input id="cgg-max" type="number" min="0" max="999" style="width:46px;padding:2px 4px;border:1px solid #d0d7de;border-radius:4px;">
         </label>
       </div>
-      <label style="display:flex;align-items:center;gap:6px;margin-bottom:5px;cursor:pointer;color:#444;">
+      <label style="display:flex;align-items:center;gap:6px;margin-bottom:4px;cursor:pointer;color:#444;">
         <input id="cgg-precheck" type="checkbox">
         <span>开抢前自动检测号内是否已有卡</span>
       </label>
-      <label style="display:flex;align-items:center;gap:6px;margin-bottom:9px;cursor:pointer;color:#444;">
+      <label style="display:flex;align-items:center;gap:6px;margin-bottom:8px;cursor:pointer;color:#444;">
         <input id="cgg-watch" type="checkbox">
         <span>抢到后开启防闲置看护与计时提醒</span>
       </label>
@@ -1194,7 +1621,7 @@ while True:
         <button id="cgg-stop" style="flex:1;padding:7px 0;border:1px solid #d0d7de;border-radius:6px;background:#f6f8fa;color:#24292f;cursor:pointer;">停止</button>
       </div>
       <div style="display:flex;gap:5px;margin-bottom:8px;">
-        <button id="cgg-acct" title="打开管理会话检查本账号是否已占有 GPU" style="flex:2;padding:5px 0;border:1px dashed #8c959f;border-radius:6px;background:#fff;color:#1a73e8;font-size:11.5px;cursor:pointer;">
+        <button id="cgg-acct" title="检查本账号是否已占有 GPU" style="flex:2;padding:5px 0;border:1px dashed #8c959f;border-radius:6px;background:#fff;color:#1a73e8;font-size:11.5px;cursor:pointer;">
           🔎 查号内卡
         </button>
         <button id="cgg-copy" style="flex:2.2;padding:5px 0;border:1px dashed #8c959f;border-radius:6px;background:#fff;color:#0969da;font-size:11.5px;cursor:pointer;">
@@ -1208,7 +1635,7 @@ while True:
       <div id="cgg-cu" style="margin-top:4px;font-size:11px;color:#0969da;display:none;"></div>
       <div id="cgg-stats" style="margin-top:3px;font-size:11px;color:#57606a;"></div>
       <div id="cgg-log" style="margin-top:6px;max-height:130px;overflow:auto;font:11px/1.4 Consolas,monospace;color:#57606a;white-space:pre-wrap;user-select:text;"></div>
-      <div style="margin-top:6px;font-size:11px;color:#8c959f;">💡 挂机时把此标签页拖成独立窗口，避免浏览器后台节流。</div>
+      <div style="margin-top:6px;font-size:11px;color:#8c959f;">💡 v2.0 已内置防 L4/T4 降级拦截，挂机请保持此窗口不最小化。</div>
     </div>
   `;
   document.body.appendChild(root);
@@ -1247,6 +1674,7 @@ while True:
     root.querySelectorAll("input[data-t]").forEach((c) => {
       c.checked = prefs.rotation.includes(c.dataset.t);
     });
+    $("#cgg-a100-shape").value = prefs.a100Shape || "both";
     $("#cgg-int").value = prefs.intervalMin;
     $("#cgg-max").value = prefs.maxAttempts;
     $("#cgg-precheck").checked = prefs.preCheckAccount !== false;
@@ -1258,6 +1686,7 @@ while True:
     prefs = {
       ...prefs,
       rotation,
+      a100Shape: $("#cgg-a100-shape").value || "both",
       intervalMin: Math.max(2, Number($("#cgg-int").value) || 3),
       maxAttempts: Math.min(999, Math.max(0, Math.floor(Number($("#cgg-max").value)) || 0)),
       preCheckAccount: $("#cgg-precheck").checked,
@@ -1286,11 +1715,16 @@ while True:
       badge = `🛡️ 看护中 (${S.grabbedGpu} · 已连 ${mins}分)`;
     }
     $("#cgg-status").textContent = `${badge} ｜ 运行时：${stMap[view.conn]}${gpu ? " (" + gpu + ")" : ""}`;
-    const ui = inspectBridge()?.net?.userInfo;
+    const br = inspectBridge();
+    const ui = br?.net?.userInfo;
+    const blkCount = br?.net?.blockedCount || 0;
     const cuEl = $("#cgg-cu");
     if (ui && ui.cu != null) {
       cuEl.style.display = "";
-      cuEl.textContent = `💳 余额：${ui.cu.toFixed(1)} CU ｜ 速率：${ui.burnRate}/h ｜ 活跃会话：${ui.activeCount}`;
+      cuEl.textContent = `💳 ${ui.cu.toFixed(1)} CU ｜ ${ui.burnRate}/h ｜ 会话:${ui.activeCount}${blkCount ? " ｜ 拦降级:" + blkCount : ""}`;
+    } else if (blkCount > 0) {
+      cuEl.style.display = "";
+      cuEl.textContent = `🛡️ 已拦截后台降级回退：${blkCount} 次`;
     } else {
       cuEl.style.display = "none";
     }
@@ -1327,7 +1761,7 @@ while True:
     saveSession();
     setTabProtection(true);
     addLog(
-      `🚀 启动抢卡：${rotation.join(" → ")}（同轮连试，轮间约 ${prefs.intervalMin} 分钟，${
+      `🚀 启动 v2.0 抢卡：${rotation.join(" → ")}（A100:${prefs.a100Shape}，轮间约 ${prefs.intervalMin} 分钟，${
         unlimited() ? "不限次数直至抢到" : "最多 " + prefs.maxAttempts + " 次"
       }）`
     );
@@ -1378,7 +1812,7 @@ while True:
     if (S.running) {
       if (!S.nextAt || S.nextAt < Date.now() + 3000) S.nextAt = Date.now() + 4000;
       saveSession();
-      addLog("页面刷新就绪，按倒计时准备下一轮连试…");
+      addLog("页面恢复就绪，按倒计时准备下一轮连试…");
     }
   });
 })();
