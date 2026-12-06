@@ -1,5 +1,5 @@
-// GPU 抢卡助手 (for Google Colab) v2.0.0 - 页面悬浮窗与抢卡看护引擎
-// v2.0.0 核心升级（基于真实抓包与 Colab 前端源码深度优化）：
+// GPU 抢卡助手 (for Google Colab) v2.0.2 - 页面悬浮窗与抢卡看护引擎
+// v2.0.2 核心升级（基于真实抓包与 Colab 前端源码深度优化）：
 // 1) MAIN 世界防降级守卫：在抢卡与冷却期精准拦截 Colab 前端自动回退发起的 L4 / T4 降级请求，彻底杜绝后台静默误连扣费；
 // 2) A100 双内存池策略：支持「标准+高RAM 双试 / 仅标准(9.6 CU/h) / 仅高RAM(13.1 CU/h)」，不再漏掉标准 RAM A100 库存；
 // 3) 直连 kernel 会话 API + 修复嵌套 Shadow DOM 判卡：无弹窗秒查号内卡、秒释放误连运行时，冷却期实时哨兵零浪费；
@@ -7,26 +7,27 @@
 (() => {
   "use strict";
   if (window.top !== window) return;
-  if (window.__colabGpuGrabberVer === "2.0.1") return;
+  if (window.__colabGpuGrabberVer === "2.0.2") return;
   if (window.__cggTimerId) clearInterval(window.__cggTimerId);
   const oldRoot = document.getElementById("cgg-root");
   if (oldRoot) oldRoot.remove();
   window.__colabGpuGrabberV1 = true;
-  window.__colabGpuGrabberVer = "2.0.1";
+  window.__colabGpuGrabberVer = "2.0.2";
 
   const IS_EXT = typeof chrome !== "undefined" && Boolean(chrome?.runtime?.id);
   const SESSION_KEY = "cgg_tab_state_v1";
   const LOCAL_PREF_KEY = "cgg_prefs_v1";
 
   // 独立注入模式（如未先单独加载 page-bridge.js）自动补齐 MAIN 世界桥接与防降级守卫
-  if (!IS_EXT && window.__cggMainBridgeVer !== "2.0.1") {
+  if (!IS_EXT && window.__cggMainBridgeVer !== "2.0.2") {
     window.__cggMainBridgeV11 = true;
-    window.__cggMainBridgeVer = "2.0.1";
+    window.__cggMainBridgeVer = "2.0.2";
     const net = (window.__cggNet = window.__cggNet || {});
     net.userInfo = net.userInfo ?? null;
     net.assignments = net.assignments ?? null;
     net.lastAssignFail = net.lastAssignFail ?? null;
     net.lastAssignOk = net.lastAssignOk ?? null;
+    net.lastResources = net.lastResources ?? null;
     net.blockedCount = Number(net.blockedCount || 0);
     net.lastBlocked = net.lastBlocked ?? null;
 
@@ -84,9 +85,33 @@
           net.assignments = list
             .filter((a) => Array.isArray(a) && typeof a[0] === "string")
             .map((a) => ({ managedId: String(a[0]), model: String(a[3] || ""), shape: /-hm-/i.test(String(a[0])) || a[2] === 2 ? "hm" : "s" }));
-        } else if (url.includes("RuntimeService/CreateAssignment") && status >= 400) {
-          const m = body && body.match(/AssignFailure[^\d]*(\d+)/i);
-          net.lastAssignFail = { status, code: m ? Number(m[1]) : null, snippet: String(body || "").slice(0, 160), at: Date.now() };
+        } else if (/RuntimeService\/(?:CreateAssignment|GetAssignment)/.test(url)) {
+          if (url.includes("CreateAssignment") && status >= 400) {
+            const m = body && body.match(/AssignFailure[^\d]*(\d+)/i);
+            net.lastAssignFail = { status, code: m ? Number(m[1]) : null, snippet: String(body || "").slice(0, 160), at: Date.now() };
+          } else if (status === 200) {
+            const d = parseColab(body);
+            if (Array.isArray(d) && typeof d[0] === "string") {
+              net.lastAssignOk = {
+                managedId: String(d[0]),
+                variant: Number(d[1] || 0),
+                shape: Number(d[2] || 0) === 2 ? "hm" : "s",
+                model: String(d[3] || ""),
+                at: Date.now(),
+              };
+            } else {
+              const idMatch = body && body.match(/(?:gpu|tpu)-[a-z0-9-]+/i);
+              if (idMatch) net.lastAssignOk = { managedId: idMatch[0], model: "", shape: "", at: Date.now() };
+            }
+          }
+        } else if (url.includes("/api/colab/resources") && status === 200) {
+          const d = parseColab(body);
+          if (d && Array.isArray(d.gpus)) {
+            net.lastResources = {
+              gpuNames: d.gpus.map((g) => String(g?.name || "")).filter(Boolean),
+              at: Date.now(),
+            };
+          }
         }
       } catch {}
     };
@@ -95,6 +120,7 @@
       window.__cggOrigXhrOpen = XMLHttpRequest.prototype.open;
       window.__cggOrigXhrSend = XMLHttpRequest.prototype.send;
     }
+    const OBSERVE_RE = /UserInfoService\/GetUserInfo|RuntimeService\/(?:ListAssignments|CreateAssignment|GetAssignment)|\/api\/colab\/resources/;
     if (typeof window.__cggOrigFetch === "function") {
       const oFetch = window.__cggOrigFetch;
       window.fetch = function (...args) {
@@ -108,7 +134,7 @@
           return Promise.reject(new DOMException(r, "AbortError"));
         }
         const p = oFetch.apply(this, args);
-        if (u && /UserInfoService\/GetUserInfo|RuntimeService\/(?:ListAssignments|CreateAssignment)/.test(u)) {
+        if (u && OBSERVE_RE.test(u)) {
           p.then((res) => { try { res.clone().text().then((t) => observe(u, res.status, t)).catch(() => {}); } catch {} }).catch(() => {});
         }
         return p;
@@ -140,13 +166,13 @@
         }, 0);
         return;
       }
-      if (this.__cggUrl && /UserInfoService\/GetUserInfo|RuntimeService\/(?:ListAssignments|CreateAssignment)/.test(this.__cggUrl)) {
+      if (this.__cggUrl && OBSERVE_RE.test(this.__cggUrl)) {
         this.addEventListener("load", () => { try { observe(this.__cggUrl, this.status, typeof this.responseText === "string" ? this.responseText : ""); } catch {} });
       }
       return oSend.call(this, body, ...rest);
     };
-    if (!window.__cggBridgeListenersV201) {
-      window.__cggBridgeListenersV201 = true;
+    if (!window.__cggBridgeListenersV202) {
+      window.__cggBridgeListenersV202 = true;
       document.addEventListener("cgg:set-guard", () => {
         try {
           const next = JSON.parse(document.documentElement.getAttribute("data-cgg-guard") || "{}");
@@ -435,17 +461,30 @@ while True:
     }
 
     const btn = document.querySelector("colab-connect-button");
+    let k = null;
+    try { k = btn?.notebook?.getKernel?.() || null; } catch {}
     let current = null;
-    for (const sel of ["colab-connect-button", "colab-sessions-dialog", "colab-usage-display", "colab-status-bar"]) {
-      const el = document.querySelector(sel);
-      if (el) {
-        current = extract(el, 3);
-        if (current && (current.model || current.managedId)) break;
+    try {
+      const curSess = k?.getCurrentSession?.();
+      if (curSess) current = extract(curSess, 2);
+      if ((!current || (!current.model && !current.managedId)) && k?.runtime) {
+        current = extract(k.runtime, 2);
+      }
+      if ((!current || (!current.model && !current.managedId)) && btn?.runtime) {
+        current = extract(btn.runtime, 2);
+      }
+    } catch {}
+    if (!current || (!current.model && !current.managedId)) {
+      for (const sel of ["colab-connect-button", "colab-sessions-dialog", "colab-usage-display", "colab-status-bar"]) {
+        const el = document.querySelector(sel);
+        if (el) {
+          current = extract(el, 4);
+          if (current && (current.model || current.managedId)) break;
+        }
       }
     }
     let kernelState = "";
     try {
-      const k = btn?.notebook?.getKernel?.();
       if (k?.getState) kernelState = String(k.getState() || "");
     } catch {}
     return {
@@ -606,23 +645,35 @@ while True:
     return b ? deepText(b) : "";
   }
 
+  let lastConnState = "";
+  let connectedSince = 0;
+  let lastDisconnectAt = 0;
+
   function connState() {
+    let st = "unknown";
     const br = inspectBridge();
     if (br?.connectState) {
-      if (br.connectState === "connected") return "connected";
-      if (br.connectState === "connecting" || br.connectState === "restarting") return "connecting";
-      if (br.connectState === "disconnected") return "disconnected";
+      if (br.connectState === "connected") st = "connected";
+      else if (br.connectState === "connecting" || br.connectState === "restarting") st = "connecting";
+      else if (br.connectState === "disconnected") st = "disconnected";
     }
-    const vis = connBtnVisibleText();
-    const full = connText();
-    if (!vis && !full) return "unknown";
-    if (/重新连接|Reconnect|点击即可连接|Click to connect|连接到新的运行时|Connect to a new runtime/i.test(full) && !/磁盘|Disk|RAM.*磁盘|RAM.*Disk/i.test(vis)) {
-      return "disconnected";
+    if (st === "unknown") {
+      const vis = connBtnVisibleText();
+      const full = connText();
+      if (!vis && !full) st = "unknown";
+      else if (/重新连接|Reconnect|点击即可连接|Click to connect|连接到新的运行时|Connect to a new runtime/i.test(full) && !/磁盘|Disk|RAM.*磁盘|RAM.*Disk/i.test(vis)) {
+        st = "disconnected";
+      } else if (/正在|连接中|Connecting|Allocating|分配|初始化|Initializing/i.test(vis)) st = "connecting";
+      else if (/磁盘|Disk|已连接到|Connected to/i.test(full) && !/^(连接|Connect)\b/i.test(vis)) st = "connected";
+      else if (/连接|Connect/i.test(vis)) st = "disconnected";
     }
-    if (/正在|连接中|Connecting|Allocating|分配|初始化|Initializing/i.test(vis)) return "connecting";
-    if (/磁盘|Disk|已连接到|Connected to/i.test(full) && !/^(连接|Connect)\b/i.test(vis)) return "connected";
-    if (/连接|Connect/i.test(vis)) return "disconnected";
-    return "unknown";
+    if (st === "connected" && lastConnState !== "connected") connectedSince = Date.now();
+    if (st !== "connected") {
+      if (lastConnState === "connected") lastDisconnectAt = Date.now();
+      connectedSince = 0;
+    }
+    lastConnState = st;
+    return st;
   }
 
   const KNOWN_GPU_RE = /\b(H100|RTX\s*PRO\s*6000|G4|A100|L4|T4|V100|P100|v6e-\d+|v5e-\d+)\b/i;
@@ -642,7 +693,11 @@ while True:
     return s;
   }
 
-  function assignedGpu() {
+  function isConfirmedModel(gpuName) {
+    return /^(H100|G4|A100|L4|T4|V100|P100|CPU|v\de\s*TPU|v\de-\d+.*)$/i.test(String(gpuName || "").trim());
+  }
+
+  function assignedGpu(allowCpuFallback = false) {
     if (connState() !== "connected") return "";
 
     const bridge = inspectBridge();
@@ -650,19 +705,25 @@ while True:
       if (bridge.current.model) return normalizeModel(bridge.current.model);
       const idMatch = (bridge.current.managedId || "").match(/^(?:gpu|tpu)-([a-z0-9]+)-/i);
       if (idMatch) return normalizeModel(idMatch[1].toUpperCase());
+      if (/^cpu-/i.test(bridge.current.managedId || "") || /^CPU$/i.test(bridge.current.accel || "")) return "CPU";
     }
 
     const ct = connText();
     const mTop = ct.match(KNOWN_GPU_RE);
     if (mTop) return normalizeModel(mTop[1]);
 
-    for (const el of deepAll("button, [role=button]")) {
+    for (const el of deepAll("button, [role=button], md-text-button, colab-status-bar *")) {
       if (el.closest?.("#cgg-root")) continue;
-      const m = textOf(el).match(/^(.+?)\s*[（(]Python\s*3[）)]$/i);
+      const t = textOf(el);
+      const m = t.match(/^(.+?)\s*[（(]Python\s*3[）)]$/i);
       if (m) {
         const norm = normalizeModel(m[1]);
-        if (norm) return norm;
+        if (norm && norm !== m[1]) return norm;
+        const mSub = m[1].match(KNOWN_GPU_RE);
+        if (mSub) return normalizeModel(mSub[1]);
       }
+      const mGpu = t.match(KNOWN_GPU_RE);
+      if (mGpu && /RAM|Python|GPU|TPU/i.test(t)) return normalizeModel(mGpu[1]);
     }
 
     const usage = document.querySelector("colab-usage-display");
@@ -671,16 +732,64 @@ while True:
       if (mUsage) return normalizeModel(mUsage[1]);
     }
 
-    if (/Google Compute Engine|Python\s*3/i.test(ct)) return "CPU";
+    const lr = bridge?.net?.lastResources;
+    if (lr && lr.at >= lastDisconnectAt && Date.now() - lr.at < 30000) {
+      if (Array.isArray(lr.gpuNames) && lr.gpuNames.length) {
+        const mRes = normalizeModel(lr.gpuNames[0]);
+        if (mRes) return mRes;
+      }
+    }
+
+    const la = bridge?.net?.lastAssignOk;
+    if (la && la.at >= lastDisconnectAt && Date.now() - la.at < 180000) {
+      if (la.model) return normalizeModel(la.model);
+      const idM = (la.managedId || "").match(/^(?:gpu|tpu)-([a-z0-9]+)-/i);
+      if (idM) return normalizeModel(idM[1].toUpperCase());
+    }
+
+    const assigns = bridge?.net?.assignments;
+    if (Array.isArray(assigns) && bridge?.current?.managedId) {
+      const curA = assigns.find((a) => a.managedId === bridge.current.managedId && a.model);
+      if (curA) return normalizeModel(curA.model);
+    }
+
+    const hasGpuHint = /\(\s*GPU\s*\)|\bGPU\b/i.test(ct);
+    const hasTpuHint = /\(\s*TPU\s*\)|\bTPU\b/i.test(ct);
+    if (allowCpuFallback) {
+      if (hasGpuHint) return "GPU(型号待确认)";
+      if (hasTpuHint) return "TPU(型号待确认)";
+      if (lr && lr.at >= lastDisconnectAt && Array.isArray(lr.gpuNames) && lr.gpuNames.length === 0) return "CPU";
+      if (/Google Compute Engine|Python\s*3/i.test(ct)) return "CPU";
+    }
     return "";
   }
 
   async function waitAssignedGpu(ms = 6000) {
     for (const end = Date.now() + ms; Date.now() < end; await sleep(350)) {
-      const g = assignedGpu();
+      const g = assignedGpu(false);
       if (g) return g;
     }
     return "";
+  }
+
+  async function confirmAssignedGpu(ms = 9000) {
+    const fast = await waitAssignedGpu(Math.min(ms, 4500));
+    if (fast) return fast;
+
+    // 回退调用 kernel.listNotebookSessions() 静默查当前页会话型号，绝不凭空猜 CPU
+    const direct = await bridgeAction("listSessions", {}, 3500);
+    if (direct.ok && Array.isArray(direct.sessions) && direct.sessions.length) {
+      const cur = direct.sessions.find((s) => s.isCurrent) || (direct.sessions.length === 1 ? direct.sessions[0] : null);
+      if (cur) {
+        const m = normalizeModel(cur.model) || normalizeModel((cur.managedId || "").match(/^(?:gpu|tpu)-([a-z0-9]+)-/i)?.[1] || "");
+        if (m) return m;
+        if (/^CPU$/i.test(cur.accel || "") && !/\(\s*GPU\s*\)|\bGPU\b/i.test(connText())) return "CPU";
+      }
+    }
+
+    const slow = await waitAssignedGpu(Math.max(1000, ms - 4500));
+    if (slow) return slow;
+    return assignedGpu(true);
   }
 
   const TARGET_MATCH = {
@@ -1187,16 +1296,16 @@ while True:
 
     // 开连前再次确保当前页没有残留的非目标运行时（例如 L4/T4）
     if (connState() === "connected") {
-      const gpu = await waitAssignedGpu(4000);
+      const gpu = await confirmAssignedGpu(6000);
       if (matchesTarget(gpu, prefs.rotation)) {
         onGrabSuccess(gpu);
         return "grabbed";
       }
-      if (!S.weConnected) {
-        pauseGrab(`当前页面已连接 ${gpu || "非目标运行时"}，为保护现有任务不会自动删除，请先手动断开`);
+      if (!S.weConnected || !isConfirmedModel(gpu)) {
+        pauseGrab(`当前页面已连接 ${gpu || "未确认型号运行时"}，为保护现有/高配任务不会自动删除，请先手动确认或断开`);
         return "paused";
       }
-      addLog(`🧹 释放残留的非目标卡 ${gpu || "L4/T4/CPU"}…`);
+      addLog(`🧹 释放残留的非目标卡 ${gpu}…`);
       await disconnectAndDelete();
       S.weConnected = false;
       saveSession();
@@ -1264,12 +1373,16 @@ while True:
       }
 
       if (st === "connected") {
-        const gpu = await waitAssignedGpu(6000);
+        const gpu = await confirmAssignedGpu(9000);
         if (matchesTarget(gpu, prefs.rotation)) {
           onGrabSuccess(gpu);
           return "grabbed";
         }
-        addLog(`🛡️ ${label} 被降级为 ${gpu || "CPU/非目标卡"}，立即断开释放避免扣费…`);
+        if (!isConfirmedModel(gpu)) {
+          pauseGrab(`⚠️ ${label} 已连接但未确认具体 GPU 型号 (${gpu || "未知"})，为防误删高配卡已暂停，请手动确认`);
+          return "paused";
+        }
+        addLog(`🛡️ ${label} 被降级为 ${gpu}，立即断开释放避免扣费…`);
         await disconnectAndDelete();
         S.weConnected = false;
         saveSession();
@@ -1346,17 +1459,17 @@ while True:
 
     // 若当前已连接（例如冷却期后台接上了 L4/T4），先处理当前连接再继续
     if (connState() === "connected") {
-      const curGpu = await waitAssignedGpu(4000);
+      const curGpu = await confirmAssignedGpu(6000);
       if (matchesTarget(curGpu, prefs.rotation)) {
         return onGrabSuccess(curGpu);
       }
-      if (S.weConnected) {
-        addLog(`🧹 发现残留非目标卡 ${curGpu || "L4/T4"}，立即断开释放…`);
+      if (S.weConnected && isConfirmedModel(curGpu)) {
+        addLog(`🧹 发现残留非目标卡 ${curGpu}，立即断开释放…`);
         await disconnectAndDelete();
         S.weConnected = false;
         saveSession();
       } else {
-        return pauseGrab(`当前页面已连接 ${curGpu || "非目标运行时"}，为保护现有任务不会自动删除`);
+        return pauseGrab(`当前页面已连接 ${curGpu || "未确认型号运行时"}，为保护现有/高配任务不会自动删除`);
       }
     }
 
@@ -1379,13 +1492,13 @@ while True:
           const m = normalizeModel(s.model) || (/GPU/i.test(s.accel) ? normalizeModel(s.managedId) : "");
           if (s.isCurrent) {
             if (matchesTarget(m, prefs.rotation)) return onGrabSuccess(m);
-            if (S.weConnected) {
+            if (S.weConnected && isConfirmedModel(m || (/^CPU$/i.test(s.accel || "") ? "CPU" : ""))) {
               addLog(`🧹 检测到本页挂着残留 ${m || s.accel}，正在释放…`);
               await disconnectAndDelete();
               S.weConnected = false;
               saveSession();
             } else {
-              return pauseGrab(`当前页面已有活跃运行时（${m || s.accel}），为保护任务不会自动删除`);
+              return pauseGrab(`当前页面已有活跃运行时（${m || s.accel || "未确认型号"}），为保护任务不会自动删除`);
             }
           } else if (matchesTarget(m, ["H100", "G4", "A100"])) {
             const label = `${m || s.accel}${s.shape === "hm" ? " 高RAM" : ""}`;
@@ -1439,14 +1552,16 @@ while True:
     if (connState() === "connected") {
       loopBusy = true;
       try {
-        const gpu = await waitAssignedGpu(4000);
+        const gpu = await confirmAssignedGpu(6000);
         if (matchesTarget(gpu, prefs.rotation)) {
           onGrabSuccess(gpu);
-        } else if (S.weConnected) {
-          addLog(`🛡️ 冷却期检测到意外连接 ${gpu || "L4/T4"}，立即自动释放防扣费…`);
+        } else if (S.weConnected && isConfirmedModel(gpu)) {
+          addLog(`🛡️ 冷却期检测到意外连接 ${gpu}，立即自动释放防扣费…`);
           await disconnectAndDelete();
           S.weConnected = false;
           saveSession();
+        } else {
+          pauseGrab(`冷却期检测到未确认型号运行时 (${gpu || "未知"})，为保护高配卡已暂停`);
         }
       } finally {
         loopBusy = false;
@@ -1499,7 +1614,7 @@ while True:
   let loopBusy = false;
   let viewCache = { at: 0, conn: "unknown", gpu: "" };
   function cachedView() {
-    if (Date.now() - viewCache.at > 2000) viewCache = { at: Date.now(), conn: connState(), gpu: assignedGpu() };
+    if (Date.now() - viewCache.at > 2000) viewCache = { at: Date.now(), conn: connState(), gpu: assignedGpu(false) };
     return viewCache;
   }
 
@@ -1540,7 +1655,7 @@ while True:
     const menu = Boolean(find(/^(代码执行程序|Runtime|运行时)$/));
     const btn = Boolean(document.querySelector("colab-connect-button"));
     const st = connState();
-    const gpu = assignedGpu();
+    const gpu = assignedGpu(true);
     const b = blocker();
     const br = inspectBridge();
     backendReachable().then((ok) => addLog(`${ok ? "✅" : "❌"} Colab 后端连通性：${ok ? "正常" : NET_DOWN_MSG}`));
@@ -1551,7 +1666,7 @@ while True:
       `${br ? "✅" : "⚠️"} MAIN 桥接与防降级守卫：已就绪（已拦回退 ${br?.net?.blockedCount || 0} 次）`,
       `${b ? "⚠️" : "✅"} 弹窗检测：${b ? b.kind + " - " + b.text.slice(0, 40) : "无异常弹窗"}`,
     ];
-    addLog("🔍 自检结果 (v2.0.1)：\n" + lines.join("\n"));
+    addLog("🔍 自检结果 (v2.0.2)：\n" + lines.join("\n"));
   }
 
   window.__cggTimerId = setInterval(async () => {
@@ -1568,17 +1683,17 @@ while True:
     }
   }, 1000);
 
-  // ---------------- 中文悬浮窗 UI (v2.0.0) ----------------
+  // ---------------- 中文悬浮窗 UI (v2.0.2) ----------------
   const root = document.createElement("div");
   root.id = "cgg-root";
-  root.dataset.ver = "2.0.1";
+  root.dataset.ver = "2.0.2";
   root.style.cssText =
     "position:fixed;left:18px;bottom:18px;z-index:2147483647;width:324px;background:#ffffff;color:#1f2328;" +
     "border:1px solid #d0d7de;border-radius:12px;box-shadow:0 8px 24px rgba(0,0,0,.16);" +
     "font:12.5px/1.45 system-ui,-apple-system,'Microsoft YaHei',sans-serif;user-select:none;";
   root.innerHTML = `
     <div id="cgg-hdr" style="display:flex;justify-content:space-between;align-items:center;padding:9px 12px;background:#f6f8fa;border-bottom:1px solid #eaeef2;border-radius:12px 12px 0 0;cursor:move;">
-      <strong style="font-size:13px;">⚡ Colab GPU 抢卡助手 <span style="font-weight:400;font-size:11px;color:#0969da;">v2.0</span></strong>
+      <strong style="font-size:13px;">⚡ Colab GPU 抢卡助手 <span style="font-weight:400;font-size:11px;color:#0969da;">v2.0.2</span></strong>
       <div>
         <span id="cgg-min" title="折叠 / 展开" style="cursor:pointer;padding:2px 6px;color:#57606a;font-weight:bold;">—</span>
       </div>
@@ -1714,7 +1829,8 @@ while True:
       const mins = Math.max(0, Math.floor((Date.now() - S.grabbedAt) / 60000));
       badge = `🛡️ 看护中 (${S.grabbedGpu} · 已连 ${mins}分)`;
     }
-    $("#cgg-status").textContent = `${badge} ｜ 运行时：${stMap[view.conn]}${gpu ? " (" + gpu + ")" : ""}`;
+    const gpuLabel = gpu || (view.conn === "connected" && /\(\s*GPU\s*\)|\bGPU\b/i.test(connText()) ? "GPU识别中" : "");
+    $("#cgg-status").textContent = `${badge} ｜ 运行时：${stMap[view.conn]}${gpuLabel ? " (" + gpuLabel + ")" : ""}`;
     const br = inspectBridge();
     const ui = br?.net?.userInfo;
     const blkCount = br?.net?.blockedCount || 0;

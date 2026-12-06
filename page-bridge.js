@@ -1,11 +1,12 @@
-// Colab GPU 抢卡助手 - MAIN 世界只读状态桥与防降级守卫 (page-bridge.js) v2.0.1
+// Colab GPU 抢卡助手 - MAIN 世界只读状态桥与防降级守卫 (page-bridge.js) v2.0.2
 // 职责：
-// 1) 只读旁路观测 GetUserInfo / ListAssignments / CreateAssignment，实时读取计算单元与 AssignFailure；
-// 2) 在抢卡或冷却期间，精准拦截 Colab 前端自动回退发起的非目标 GetAssignment / CreateAssignment 降级请求；
-// 3) 提供无弹窗的 kernel 会话查询、快速释放与状态复位（abortConnecting）接口。
+// 1) 只读旁路观测 GetUserInfo / ListAssignments / CreateAssignment / GetAssignment / /api/colab/resources；
+// 2) 直接读取 kernel.getCurrentSession() / kernel.runtime 获取 100% 准确的真实 GPU 型号，杜绝新卡刚连接时误判为 CPU；
+// 3) 在抢卡或冷却期间，精准拦截 Colab 前端自动回退发起的非目标 GetAssignment / CreateAssignment 降级请求；
+// 4) 提供无弹窗的 kernel 会话查询、快速释放与状态复位接口。
 (() => {
   "use strict";
-  const VER = "2.0.1";
+  const VER = "2.0.2";
   if (window.__cggMainBridgeVer === VER) return;
   window.__cggMainBridgeV11 = true;
   window.__cggMainBridgeVer = VER;
@@ -15,13 +16,14 @@
   net.assignments = net.assignments ?? null;
   net.lastAssignFail = net.lastAssignFail ?? null;
   net.lastAssignOk = net.lastAssignOk ?? null;
+  net.lastResources = net.lastResources ?? null;
   net.blockedCount = Number(net.blockedCount || 0);
   net.lastBlocked = net.lastBlocked ?? null;
 
   const guard = (window.__cggGuard = window.__cggGuard || {});
   guard.mode = guard.mode || "off"; // "off" | "grab" | "cooldown"
   guard.allowedModel = guard.allowedModel || "";
-  guard.allowedShape = Number(guard.allowedShape || 0); // 0 = 任意, 1 = standard, 2 = hm
+  guard.allowedShape = Number(guard.allowedShape || 0);
   guard.at = Number(guard.at || 0);
 
   function safeParseColabJson(text) {
@@ -41,9 +43,9 @@
       const d = JSON.parse(body);
       if (!Array.isArray(d) || d.length < 7) return null;
       return {
-        variant: Number(d[5] || 0), // 1 = GPU, 2 = TPU
+        variant: Number(d[5] || 0),
         model: String(d[6] || "").toUpperCase(),
-        shape: Number(d[7] || 0), // 1 = standard/fixed, 2 = hm
+        shape: Number(d[7] || 0),
       };
     } catch {
       return null;
@@ -79,7 +81,8 @@
       if (url.includes("UserInfoService/GetUserInfo") && status === 200) {
         const d = safeParseColabJson(bodyText);
         if (Array.isArray(d)) {
-          const gpuGroup = Array.isArray(d[2]) ? d[2].find((g) => Array.isArray(g) && g[0] === 1 && Array.isArray(g[1])) : null;
+          const gpuGroup = Array.isArray(d[2]) ? d[2].find((g) => Array.isArray(g) && g[0] === 1 && Array.isArray(x_g(g))) : null;
+          function x_g(g) { return g[1]; }
           net.userInfo = {
             cu: typeof d[1] === "number" ? d[1] : null,
             unlockedGpus: gpuGroup ? gpuGroup[1].map(String) : [],
@@ -98,8 +101,8 @@
             model: String(a[3] || ""),
             shape: /-hm-/i.test(String(a[0])) || a[2] === 2 ? "hm" : "s",
           }));
-      } else if (url.includes("RuntimeService/CreateAssignment")) {
-        if (status >= 400) {
+      } else if (/RuntimeService\/(?:CreateAssignment|GetAssignment)/.test(url)) {
+        if (url.includes("CreateAssignment") && status >= 400) {
           const codeMatch = bodyText && bodyText.match(/AssignFailure[^\d]*(\d+)/i);
           net.lastAssignFail = {
             status,
@@ -108,9 +111,27 @@
             at: Date.now(),
           };
         } else if (status === 200) {
-          const idMatch = bodyText && bodyText.match(/(?:gpu|tpu)-[a-z0-9-]+/i);
-          net.lastAssignOk = {
-            managedId: idMatch ? idMatch[0] : "",
+          const d = safeParseColabJson(bodyText);
+          if (Array.isArray(d) && typeof d[0] === "string") {
+            net.lastAssignOk = {
+              managedId: String(d[0]),
+              variant: Number(d[1] || 0),
+              shape: Number(d[2] || 0) === 2 ? "hm" : "s",
+              model: String(d[3] || ""),
+              at: Date.now(),
+            };
+          } else {
+            const idMatch = bodyText && bodyText.match(/(?:gpu|tpu)-[a-z0-9-]+/i);
+            if (idMatch) {
+              net.lastAssignOk = { managedId: idMatch[0], model: "", shape: "", at: Date.now() };
+            }
+          }
+        }
+      } else if (url.includes("/api/colab/resources") && status === 200) {
+        const d = safeParseColabJson(bodyText);
+        if (d && Array.isArray(d.gpus)) {
+          net.lastResources = {
+            gpuNames: d.gpus.map((g) => String(g?.name || "")).filter(Boolean),
             at: Date.now(),
           };
         }
@@ -118,7 +139,6 @@
     } catch {}
   }
 
-  // 保存原生 fetch / XHR 引用，确保同页热更新可直接替换包装层而不叠加旧逻辑
   if (!window.__cggOrigFetch && typeof window.fetch === "function") {
     window.__cggOrigFetch = window.fetch;
   }
@@ -126,6 +146,8 @@
     window.__cggOrigXhrOpen = XMLHttpRequest.prototype.open;
     window.__cggOrigXhrSend = XMLHttpRequest.prototype.send;
   }
+
+  const OBSERVE_RE = /UserInfoService\/GetUserInfo|RuntimeService\/(?:ListAssignments|CreateAssignment|GetAssignment)|\/api\/colab\/resources/;
 
   if (typeof window.__cggOrigFetch === "function") {
     const origFetch = window.__cggOrigFetch;
@@ -140,7 +162,7 @@
         return Promise.reject(new DOMException(reason, "AbortError"));
       }
       const p = origFetch.apply(this, args);
-      if (url && /UserInfoService\/GetUserInfo|RuntimeService\/(?:ListAssignments|CreateAssignment)/.test(url)) {
+      if (url && OBSERVE_RE.test(url)) {
         p.then((res) => {
           try {
             res.clone().text().then((txt) => observeRpc(url, res.status, txt)).catch(() => {});
@@ -177,7 +199,7 @@
       }, 0);
       return;
     }
-    if (this.__cggUrl && /UserInfoService\/GetUserInfo|RuntimeService\/(?:ListAssignments|CreateAssignment)/.test(this.__cggUrl)) {
+    if (this.__cggUrl && OBSERVE_RE.test(this.__cggUrl)) {
       this.addEventListener("load", () => {
         try {
           observeRpc(this.__cggUrl, this.status, typeof this.responseText === "string" ? this.responseText : "");
@@ -187,22 +209,28 @@
     return origSend.call(this, body, ...rest);
   };
 
-  function extractModelFromObj(root, maxDepth = 3, seen = new WeakSet()) {
+  function extractModelFromObj(root, maxDepth = 4, seen = new WeakSet()) {
     if (!root || typeof root !== "object" || seen.has(root) || maxDepth < 0) return null;
     seen.add(root);
 
     const tun = root.tunnelEndpoint;
-    if (tun && typeof tun === "object") {
-      const m = tun.acceleratorModel || "";
-      const id = tun.managedId || "";
-      if (m || id) {
-        return {
-          model: String(m),
-          accel: String(tun.accelerator || ""),
-          shape: String(tun.shape || ""),
-          managedId: String(id),
-        };
-      }
+    if (tun && typeof tun === "object" && (tun.acceleratorModel || tun.managedId)) {
+      return {
+        model: String(tun.acceleratorModel || ""),
+        accel: String(tun.accelerator || ""),
+        shape: String(tun.shape || ""),
+        managedId: String(tun.managedId || ""),
+      };
+    }
+
+    if (typeof root.tunnelUrl === "string" && /\/tun\/m\/([a-z0-9-]+)/i.test(root.tunnelUrl)) {
+      const mId = root.tunnelUrl.match(/\/tun\/m\/([a-z0-9-]+)/i)[1];
+      return {
+        model: String(root.acceleratorModel || ""),
+        accel: String(root.accelerator || ""),
+        shape: "",
+        managedId: mId,
+      };
     }
 
     for (const key of ["session", "currentSession", "kernel", "assignment", "runtime", "notebookSettings"]) {
@@ -255,18 +283,34 @@
     }
 
     const btn = document.querySelector("colab-connect-button");
+    const k = getKernel();
     let current = null;
-    for (const sel of ["colab-connect-button", "colab-sessions-dialog", "colab-usage-display", "colab-status-bar"]) {
-      const el = document.querySelector(sel);
-      if (el) {
-        current = extractModelFromObj(el, 3);
-        if (current && (current.model || current.managedId)) break;
+
+    // 1. 最可靠来源：直接读取 kernel.getCurrentSession() 与 kernel.runtime
+    try {
+      const curSess = k?.getCurrentSession?.();
+      if (curSess) current = extractModelFromObj(curSess, 2);
+      if ((!current || (!current.model && !current.managedId)) && k?.runtime) {
+        current = extractModelFromObj(k.runtime, 2);
+      }
+      if ((!current || (!current.model && !current.managedId)) && btn?.runtime) {
+        current = extractModelFromObj(btn.runtime, 2);
+      }
+    } catch {}
+
+    // 2. 回退读取 DOM 组件树上的 tunnelEndpoint
+    if (!current || (!current.model && !current.managedId)) {
+      for (const sel of ["colab-connect-button", "colab-sessions-dialog", "colab-usage-display", "colab-status-bar"]) {
+        const el = document.querySelector(sel);
+        if (el) {
+          current = extractModelFromObj(el, 4);
+          if (current && (current.model || current.managedId)) break;
+        }
       }
     }
 
     let kernelState = "";
     try {
-      const k = getKernel();
       if (k?.getState) kernelState = String(k.getState() || "");
     } catch {}
 
@@ -280,8 +324,8 @@
     };
   }
 
-  if (!window.__cggBridgeListenersV201) {
-    window.__cggBridgeListenersV201 = true;
+  if (!window.__cggBridgeListenersV202) {
+    window.__cggBridgeListenersV202 = true;
 
     document.addEventListener("cgg:inspect", () => {
       try {
