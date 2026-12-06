@@ -1,6 +1,8 @@
 # ⚡ Colab GPU 抢卡助手 | Colab GPU Grabber
 
-> ### **[📥 点击直接下载安装包 (colab-gpu-grabber-v1.0.0.zip)](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases/download/v1.0.0/colab-gpu-grabber-v1.0.0.zip)** · **[Direct Download (.zip)](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases/download/v1.0.0/colab-gpu-grabber-v1.0.0.zip)**
+<a href="https://linux.do/"><img src="https://shorturl.at/ggSqS" /></a>
+
+> ### **[📥 点击直接下载安装包 (colab-gpu-grabber-v1.2.0.zip)](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases/download/v1.2.0/colab-gpu-grabber-v1.2.0.zip)** · **[Direct Download (.zip)](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases/download/v1.2.0/colab-gpu-grabber-v1.2.0.zip)**
 > 下载解压后，在 Chrome 打开 `chrome://extensions` → 开启「开发者模式」→ 点「加载已解压的扩展程序」选中解压后的文件夹即可使用！
 
 [中文说明](#-中文说明) · [English](#-english) · [Releases](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases)
@@ -14,9 +16,11 @@
 独立的 **Chrome / Edge 浏览器扩展（Manifest V3）**——**无需安装 Tampermonkey（油猴），也无需在笔记本里粘贴任何守卫代码**。打开 Google Colab，点击左下角悬浮面板的 **「开始抢卡」** 即可自动蹲守高配 GPU。
 
 ### ✨ 核心功能
-- **一键开抢，零代码侵入**：自动在 Colab 左下角注入可拖动、可折叠的中文悬浮面板，无需改动笔记本单元格。
-- **单页自动轮换**：按顺序自动切换尝试 **`H100 → G4 (RTX PRO 6000 96GB) → A100`**（可自由勾选组合）。
-- **降级自动释放（防白扣费）**：若因缺货被 Colab 自动降级到 L4 / T4，立即执行「断开连接并删除运行时」，不浪费计算单元；每次失败后自动刷新阻断 Colab 后台无效重试，跨刷新保持当前标签页进度（基于 `sessionStorage`，不影响其它标签页）。
+- **一键开抢，零代码侵入**：自动在 Colab 左下角注入可拖动、可折叠的中文悬浮面板，无需改动笔记本单元格；同时支持扩展模式与独立控制台注入双模运行。
+- **实时计算单元监控 + 极速捕获 `AssignFailure [4]`（v1.2 新增）**：通过 Manifest V3 原生 `MAIN` 世界只读旁路观测器（不改请求、零额外权限），面板实时展示账号剩余计算单元（CU）、当前消耗速率与活跃会话数；一旦后端返回 `AssignFailure [4]` 零延迟切换或自动揪出同账号占额的 `A100 / H100 / G4`，不再盲等超时。
+- **开抢前自动「查号内现有卡」与后端连通性检测**：自动核查「管理会话」及 `colab.clients6.google.com` 连通性，防代理断连误判与同账号冲突空转；内置 **「🔎 查号内卡」** 一键检测按钮。
+- **同轮顺位连试 + 智能跳过未解锁卡型（v1.1 升级）**：勾选 **`H100 → G4 (RTX PRO 6000 96GB) → A100`** 时，同一轮内若 `H100` 缺货仅隔 3.5 秒立即顺位尝试 `G4`、`A100`，整轮全部无货才进入冷却；遇到当前账号未解锁的卡型自动跳过不卡死，并顺手自动开启可用的「高 RAM」开关。
+- **2026 新版 Colab 多源判卡 + 降级自动释放（防白扣费）**：多层读取真实分配型号（`MAIN` 运行时组件 + 右上角连接状态栏 + 底部状态栏），杜绝误删已抢到的目标卡；若被自动降级到 L4 / T4 / CPU，立即执行「断开连接并删除运行时」；严格优先点击无货弹窗的「取消/关闭」，绝不误触「不带 GPU 连接」。
 - **抢到即停 + 多重提醒**：抢到目标卡后立即停止轮询，触发**桌面通知 + 提示音 + 标签页标题提示**，并自动通知其它正在抢卡的 Colab 标签页停止。
 - **抢到后防闲置看护**：
   - 实时在标题栏与面板显示在线时长（方便掌握计费时间）；
@@ -84,7 +88,7 @@ flowchart TD
 ```
 
 ### 📦 安装方法（30 秒）
-1. 点击上方 **[📥 直接下载 colab-gpu-grabber-v1.0.0.zip](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases/download/v1.0.0/colab-gpu-grabber-v1.0.0.zip)** 并解压到本地。
+1. 点击上方 **[📥 直接下载 colab-gpu-grabber-v1.2.0.zip](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases/download/v1.2.0/colab-gpu-grabber-v1.2.0.zip)** 并解压到本地。
 2. Chrome 地址栏打开 `chrome://extensions`（Edge 打开 `edge://extensions`），开启右上角 **开发者模式**。
 3. 点击左上角 **加载已解压的扩展程序**，选择解压出来的 `colab-gpu-grabber` 文件夹。
 
@@ -135,9 +139,11 @@ flowchart TD
 A standalone **Chrome / Edge Extension (Manifest V3)** for Google Colab — **no Tampermonkey required, and no guard cells needed in your notebook**. Open Google Colab and click **开始抢卡 (Start)** in the bottom-left floating panel.
 
 ### ✨ Features
-- **Zero-Setup Floating Panel**: Automatically injects a draggable, collapsible floating control panel on `colab.research.google.com`.
-- **Single-Tab GPU Rotation**: Cycles through **`H100 → G4 (RTX PRO 6000 96GB) → A100`** (pick any combination).
-- **Auto-Release on Downgrade**: Reads the assigned accelerator directly from Colab's status bar. If Colab downgrades your session (e.g., to L4/T4), the extension immediately disconnects and deletes the runtime so you don't burn compute units, then reloads cleanly to stop background retry loops (`sessionStorage` keeps per-tab state isolated).
+- **Zero-Setup Floating Panel**: Automatically injects a draggable, collapsible floating control panel on `colab.research.google.com` (supports both Chrome Extension MV3 mode and standalone script injection).
+- **Live Compute Units Telemetry & Zero-Wait `AssignFailure [4]` Detection (New in v1.2)**: Passively observes Colab's `GetUserInfo` / `CreateAssignment` responses via a read-only `MAIN`-world bridge (no extra permissions) to display live CU balance, burn rate, and active session count in the panel, instantly catching `AssignFailure [4]` without waiting for timeouts.
+- **Pre-Grab Active Session & Backend Connectivity Check**: Automatically checks *Runtime → Manage sessions* and `colab.clients6.google.com` reachability before grabbing to prevent wasted loops when your account already holds a high-end GPU or your proxy drops backend RPCs. Includes a one-click **🔎 Check Account** button.
+- **In-Round Burst Rotation & Smart Tier Skip (Upgraded in v1.1)**: Immediately cascades across **`H100 → G4 (RTX PRO 6000 96GB) → A100`** within the same round (3.5s switch) before entering cooldown, automatically skips locked tiers without halting, and enables High-RAM when available.
+- **2026 Colab Multi-Source GPU Detection & Auto-Release on Downgrade**: Reads the assigned accelerator across Colab's live runtime object, 2026 top connect bar, and status bar. If downgraded to L4/T4/CPU, immediately disconnects and deletes the runtime (and strictly dismisses "Connect without GPU?" prompts via Cancel/Close).
 - **Stop & Notify on Success**: Plays an audio chime, sends a system desktop notification, updates the tab title, and stops any other grabbing tabs automatically.
 - **Post-Grab Idle Watch**:
   - Tracks live connected minutes in the tab title and panel;
@@ -173,7 +179,7 @@ flowchart TD
 ```
 
 ### 📦 Installation
-1. Download **[colab-gpu-grabber-v1.0.0.zip](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases/download/v1.0.0/colab-gpu-grabber-v1.0.0.zip)** and extract it.
+1. Download **[colab-gpu-grabber-v1.2.0.zip](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases/download/v1.2.0/colab-gpu-grabber-v1.2.0.zip)** and extract it.
 2. Open `chrome://extensions` (or `edge://extensions`) and enable **Developer mode**.
 3. Click **Load unpacked** and select the extracted `colab-gpu-grabber` folder.
 

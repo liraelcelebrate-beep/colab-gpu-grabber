@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "GPU 抢卡助手 (for Google Colab)",
-  "version": "1.0.0",
-  "description": "打开 Google Colab 一键自动轮换抢 H100 / G4 / A100，降级自动释放，抢到即停并开启防闲置看护提醒。",
+  "version": "1.2.0",
+  "description": "打开 Google Colab 一键检测号内现有卡与计算单元、极速捕获 AssignFailure、同轮连试抢 H100 / G4 / A100，降级自动释放并开启防闲置看护。",
   "permissions": ["storage", "notifications"],
   "host_permissions": ["https://colab.research.google.com/*"],
   "background": {
@@ -22,6 +22,12 @@
     "128": "icons/icon128.png"
   },
   "content_scripts": [
+    {
+      "matches": ["https://colab.research.google.com/*"],
+      "js": ["page-bridge.js"],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
     {
       "matches": ["https://colab.research.google.com/*"],
       "js": ["content.js"],
