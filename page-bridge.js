@@ -1,4 +1,4 @@
-// Colab GPU 抢卡助手 - MAIN 世界只读状态桥与硬核防误删守卫 (page-bridge.js) v2.1.0
+// Colab GPU 抢卡助手 - MAIN 世界只读状态桥与硬核防误删守卫 (page-bridge.js) v2.1.1
 // 多重防误删保障（Fail-Closed 架构）：
 // 1) 旁路实时采集 GetUserInfo / ListAssignments / CreateAssignment / GetAssignment / /api/colab/resources；
 // 2) 直接读取 kernel.getEndpoint() / getCurrentSession() / runtime 获取真实硬件型号，杜绝未渲染完误判为 CPU；
@@ -7,7 +7,7 @@
 // 4) 网络层（fetch + XHR）对 RuntimeService/DeleteAssignment 实施单次令牌与高配卡 ID 硬拦截。
 (() => {
   "use strict";
-  const VER = "2.1.0";
+  const VER = "2.1.1";
   if (window.__cggMainBridgeVer === VER) return;
   window.__cggMainBridgeV11 = true;
   window.__cggMainBridgeVer = VER;

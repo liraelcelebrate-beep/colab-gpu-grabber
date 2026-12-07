@@ -2,7 +2,7 @@
 
 <a href="https://linux.do/"><img src="https://shorturl.at/ggSqS" /></a>
 
-> ### **[📥 点击直接下载安装包 (colab-gpu-grabber-v2.1.0.zip)](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases/download/v2.1.0/colab-gpu-grabber-v2.1.0.zip)** · **[Direct Download (.zip)](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases/download/v2.1.0/colab-gpu-grabber-v2.1.0.zip)**
+> ### **[📥 点击直接下载安装包 (colab-gpu-grabber-v2.1.1.zip)](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases/download/v2.1.1/colab-gpu-grabber-v2.1.1.zip)** · **[Direct Download (.zip)](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases/download/v2.1.1/colab-gpu-grabber-v2.1.1.zip)**
 > 下载解压后，在 Chrome 打开 `chrome://extensions` → 开启「开发者模式」→ 点「加载已解压的扩展程序」选中解压后的文件夹即可使用！
 
 [中文说明](#-中文说明) · [English](#-english) · [Releases](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases)
@@ -87,7 +87,7 @@ flowchart TD
 ```
 
 ### 📦 安装方法（30 秒）
-1. 点击上方 **[📥 直接下载 colab-gpu-grabber-v2.1.0.zip](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases/download/v2.1.0/colab-gpu-grabber-v2.1.0.zip)** 并解压到本地。
+1. 点击上方 **[📥 直接下载 colab-gpu-grabber-v2.1.1.zip](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases/download/v2.1.1/colab-gpu-grabber-v2.1.1.zip)** 并解压到本地。
 2. Chrome 地址栏打开 `chrome://extensions`（Edge 打开 `edge://extensions`），开启右上角 **开发者模式**。
 3. 点击左上角 **加载已解压的扩展程序**，选择解压出来的 `colab-gpu-grabber` 文件夹。
 
@@ -177,7 +177,7 @@ flowchart TD
 ```
 
 ### 📦 Installation
-1. Download **[colab-gpu-grabber-v2.1.0.zip](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases/download/v2.1.0/colab-gpu-grabber-v2.1.0.zip)** and extract it.
+1. Download **[colab-gpu-grabber-v2.1.1.zip](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases/download/v2.1.1/colab-gpu-grabber-v2.1.1.zip)** and extract it.
 2. Open `chrome://extensions` (or `edge://extensions`) and enable **Developer mode**.
 3. Click **Load unpacked** and select the extracted `colab-gpu-grabber` folder.
 
