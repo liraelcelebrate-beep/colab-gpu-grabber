@@ -17,16 +17,15 @@
 
 ### ✨ 核心功能
 - **一键开抢，零代码侵入**：自动在 Colab 左下角注入可拖动、可折叠的中文悬浮面板，无需改动笔记本单元格；同时支持扩展模式与独立控制台注入双模运行。
-- **防 `L4 / T4` 后台静默降级拦截守卫（v2.0 核心突破）**：Colab 在高配卡无库存时会在前端后台悄悄继续尝试 `L4 / T4` 导致冷却期误连扣费。v2.0 通过 `MAIN` 世界守卫精准拦截非目标型号与冷却期重试请求，并叠加冷却期哨兵秒级清理，彻底做到 **0 误连、0 浪费计算单元**。
-- **A100 双内存池策略（v2.0 新增）**：`A100` 拆分为「**标准 RAM (~9.6 CU/h)**」与「**高 RAM (~13.1 CU/h)**」两个独立资源池，默认「**标准 + 高RAM 双试**」，避免锁死高 RAM 错过标准 RAM `A100` 库存。
-- **直连 Kernel 会话探测 + 实时 CU 监控 + `AssignFailure [4]` 秒切**：无需弹出「管理会话」窗口即可静默查清号内占额高配卡；实时显示 CU 余额与消耗速率；修复 2026 版嵌套 Shadow DOM「RAM/磁盘」连接态识别与 Material Web 3 弹窗清理。
-- **抢到即停 + 多重提醒**：抢到目标卡后立即停止轮询，触发**桌面通知 + 提示音 + 标签页标题提示**，并自动通知其它正在抢卡的 Colab 标签页停止。
-- **抢到后防闲置看护**：
-  - 实时在标题栏与面板显示在线时长（方便掌握计费时间）；
-  - 空闲满 20 分钟无单元格运行时发出防回收提醒，意外掉线立即告警；
-  - 内置 **「📋 复制 Python 防闲置监控代码」** 按钮，跑后台服务（如 API 服务）时粘贴运行即可保持前台心跳输出。
-- **防 Chrome 内存休眠保护**：抢卡与看护期间自动调用 `chrome.tabs.update({ autoDiscardable: false })`，防止 Chrome「内存节省程序（Memory Saver）」把后台挂机的 Colab 标签页冻结丢弃。
-- **安全克制与任务保护**：重试间隔下限 ≥ 2 分钟（默认 5 分钟，带 ±20% 随机抖动；最多次数填 `0` 为持续抢到为止）；仅自动释放本扩展连上的降级运行时，绝不误删你原本正在使用的会话；内置 **「🔍 页面自检」** 按钮，遇到 **人机验证（reCAPTCHA）、配额限制或未知弹窗立即暂停**并通知你手动处理。
+- **五层防误删硬锁（v2.1 核心升级 · Fail-Closed 架构）**：默认拒绝一切模糊删卡操作——① 全渠道型号识别（`CreateAssignment` / `GetAssignment` + `/api/colab/resources` 硬件名 + `kernel.getEndpoint()` + 底栏状态），出现 `(GPU)` 绝不误判为 `CPU`；② 白名单自动释放（仅限确认是 `L4 / T4 / V100 / P100 / CPU / TPU` 才允许自动清理，`H100 / G4 / A100` 永久禁止自动删除）；③ `MAIN` 世界 `unassignCurrent` 多源硬件预检哨兵；④ 浏览器网络层 `DeleteAssignment` 单次令牌硬闸门；⑤ 超时压线复核与会话终止弹窗保护。
+- **防 `L4 / T4` 后台静默降级拦截守卫（v2.0+）**：Colab 在高配卡无库存时会在前端后台悄悄继续尝试 `L4 / T4` 导致冷却期误连扣费。扩展通过 `MAIN` 世界守卫精准拦截非目标型号与冷却期重试请求，彻底做到 **0 误连、0 浪费计算单元**。
+- **A100 双内存池策略**：`A100` 拆分为「**标准 RAM (~9.6 CU/h)**」与「**高 RAM (~13.1 CU/h)**」两个独立资源池，默认「**标准 + 高RAM 双试**」，避免锁死高 RAM 错过标准 RAM `A100` 库存。
+- **直连 Kernel 会话探测 + 实时 CU 监控 + `AssignFailure [4]` 捕获**：无需弹出「管理会话」窗口即可静默查清号内占额高配卡；实时显示 CU 余额与消耗速率；兼容 2026 版嵌套 Shadow DOM「RAM/磁盘」连接态识别与 Material Web 3 弹窗清理。
+- **Web Worker 防后台节流 + 屏幕防休眠锁（v2.1.1 新增）**：抢卡与看护期间启用 `Web Worker` 独立线程计时（规避 Chrome 后台标签 60s 定时器冻结）、`Screen WakeLock`（自动阻止电脑休眠断网停抢）、`WebLocks` 与 `autoDiscardable: false` 多重保活；轮间间隔最低支持 **0.4 分钟（默认 0.5 分钟，带 ±20% 随机抖动；最多次数填 `0` 为持续抢到为止）**。
+- **抢到即停 + 多重提醒 + 防闲置看护**：
+  - 抢到目标卡后立即停止轮询，触发**桌面通知 + 提示音 + 标签页标题提示**，并通知其它抢卡标签页自动停止；
+  - 实时显示在线计费时长，空闲满 20 分钟提醒防回收，内置 **「📋 防闲置代码」** 一键复制；
+  - 内置 **「🔍 自检」** 按钮，遇到 **人机验证（reCAPTCHA）、配额限制或未知弹窗立即安全暂停**并提醒人工处理。
 
 ### 🏗️ 架构与抢卡状态机
 
@@ -98,7 +97,8 @@ flowchart TD
 
 ### ⚠️ 注意事项
 - `H100` / `G4` / `A100` 需要账号本身具备 **Colab Pro / Pro+** 订阅或可用计算单元。
-- **长时间后台挂机建议**：扩展已自动禁止 Chrome 丢弃抢卡标签页；为避免浏览器对纯后台标签定时器降频，挂机时建议将该 Colab 标签页**单独拖成独立窗口**（垫在其它窗口后方即可，勿点最小化），或在 `chrome://settings/performance` 中将 `colab.research.google.com` 加入常驻活动白名单。
+- **节点赛区提示（重要）**：Colab 会按你当前网络代理出口 IP 就近分配机房（例如亚太节点通常路由至新加坡 `asia-southeast1`，高配卡池较小；**美国节点**通常路由至美中 `us-central1` 等主力大池，`A100 / G4 / H100` 命中率显著更高）。若长时间遇到 `AssignFailure [4]` 无库存，建议将代理切换至美国节点。
+- **长时间挂机建议**：v2.1.1 已内置 `Screen WakeLock` 防系统休眠与 `Web Worker` 独立线程计时；挂机时建议让该 Colab 标签页在独立窗口保持可见（垫在其它窗口后方即可，勿最小化）以确保屏幕防休眠锁持续生效。
 - Colab 限制**同一账号同一时间只能持有 1 张高配 GPU**。若同账号其它笔记本已占着 A100/H100/G4，新请求会一直返回 `AssignFailure [4]`，请先在「代码执行程序 → 管理会话」中确认无其它高配会话。
 - 用完请务必点击 **代码执行程序 → 断开连接并删除运行时**，仅关闭网页标签不会停止计费。
 
@@ -139,16 +139,12 @@ A standalone **Chrome / Edge Extension (Manifest V3)** for Google Colab — **no
 
 ### ✨ Features
 - **Zero-Setup Floating Panel**: Automatically injects a draggable, collapsible floating control panel on `colab.research.google.com` (supports both Chrome Extension MV3 mode and standalone script injection).
-- **Zero-Wait `L4 / T4` Fallback Blocker (New in v2.0)**: Colab's frontend silently cascades down to `L4` / `T4` in the background during cooldowns, burning compute units. v2.0 intercepts mismatched fallback requests in the `MAIN`-world guard and runs a cooldown sentinel for **zero unwanted L4/T4 connections**.
-- **A100 Dual-RAM Pool Strategy (New in v2.0)**: Splits `A100` into separate **Standard-RAM (~9.6 CU/h)** and **High-RAM (~13.1 CU/h)** pools (defaults to testing **both** per round so you never miss Standard-RAM A100 capacity).
-- **Direct Kernel Session Inspection & Live CU Telemetry**: Checks account-wide active GPUs silently without leaving dialogs open, reads nested Shadow DOM connection status (`RAM/Disk`), displays live CU balance and burn rate, and catches `AssignFailure [4]` instantaneously.
-- **Stop & Notify on Success**: Plays an audio chime, sends a system desktop notification, updates the tab title, and stops any other grabbing tabs automatically.
-- **Post-Grab Idle Watch**:
-  - Tracks live connected minutes in the tab title and panel;
-  - Alerts you if the runtime sits idle for 20+ minutes or gets disconnected;
-  - Includes a one-click **Copy Python Keepalive Monitor** button for foreground status logging when running background servers.
-- **Memory-Saver Protection**: Automatically sets `autoDiscardable: false` on active grabbing/watching tabs so Chrome's Memory Saver won't discard your Colab session in the background (for multi-hour runs, pulling the tab into its own non-minimized window also avoids background timer throttling).
-- **Safe & Polite by Design**: Enforces a ≥ 2-minute minimum retry interval with ±20% random jitter (`0` max attempts = unlimited), only auto-releases runtimes initiated by the extension itself, includes a **🔍 Self-check** diagnostic button, and **immediately pauses on any CAPTCHA, quota dialog, or unexpected prompt** without clicking through them.
+- **5-Layer Fail-Closed Anti-False-Delete Hardware Guard (New in v2.1)**: Eliminates accidental release of freshly connected `H100 / G4 / A100` GPUs via multi-source detection (`CreateAssignment`/`GetAssignment` + `/api/colab/resources` + `kernel.getEndpoint()` + status bar), strict low-tier auto-release whitelist (`L4/T4/V100/P100/CPU/TPU` only; `H100/G4/A100` are permanently protected), `MAIN`-world pre-flight verification before `unassignCurrentVm`, and a network-layer single-use token lock on `RuntimeService/DeleteAssignment`.
+- **Zero-Wait `L4 / T4` Fallback Blocker**: Intercepts Colab's background downgrade requests in the `MAIN`-world guard for **zero unwanted L4/T4 connections and zero wasted CUs**.
+- **A100 Dual-RAM Pool Strategy**: Splits `A100` into **Standard-RAM (~9.6 CU/h)** and **High-RAM (~13.1 CU/h)** pools (defaults to testing **both** per round).
+- **Direct Kernel Session Inspection & Live CU Telemetry**: Silently checks account-wide active GPUs, reads nested Shadow DOM connection status (`RAM/Disk`), displays live CU balance and burn rate, and catches `AssignFailure [4]` immediately.
+- **Unthrottled Web Worker Timer & Screen WakeLock (New in v2.1.1)**: Runs timers on a dedicated `Web Worker` thread, acquires `Screen WakeLock` (prevents OS auto-sleep while visible) + `WebLocks` + `autoDiscardable: false`, and supports retry intervals down to **0.4 min (default 0.5 min ±20% jitter)**.
+- **Stop & Notify + Idle Watch + Safe Pause**: Plays an audio chime, sends an OS notification, tracks live connected minutes, offers one-click Python keepalive code, and **immediately pauses on any CAPTCHA, quota dialog, or unexpected prompt**.
 
 ### 🏗️ Architecture & State Machine
 ```mermaid
