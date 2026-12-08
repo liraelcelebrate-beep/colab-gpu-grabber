@@ -1,14 +1,14 @@
-// GPU 抢卡助手 (for Google Colab) v2.1.1 - 极速防休眠防节流 + 硬件级防误删看护引擎
-// v2.1.1 核心升级（全面极速抢卡 + 五层防误删硬锁）：
-// 0) 极速高频引擎：Web Worker 独立线程计时规避后台标签节流 + Screen WakeLock 阻止电脑自动休眠 + WebLocks 防标签冻结，轮间最低支持 0.4 分钟（24秒）；
-// 1) 白名单删卡铁律（Fail-Closed）：仅允许自动释放经后台明确证实的低配卡 (L4/T4/V100/P100/CPU/TPU)；任何未确认型号、仅写 (GPU) 或 H100/G4/A100 均永久禁止自动删除；
-// 2) unassignCurrent 硬件预检哨兵：删卡前先查 kernel.getEndpoint() + await kernel.listNotebookSessions() + Assign/Resources/StatusBar 多源核验，任一源头含 H100/G4/A100 即刻熔断；
-// 3) DeleteAssignment 网络层硬闸门：自动抢卡与冷却期间 intercept fetch/XHR，未持有单次令牌或涉及 gpu-h100/g4/a100- 的删除请求在浏览器网络层直接拦截；
-// 4) 弹窗与超时双重保护：绝不误点终止活跃会话确认框，55s 超时截断前先复核最近已分配成功的在途连接，杜绝在途抢到后反手退卡。
+// GPU 抢卡助手 (for Google Colab) v2.2.0 - 极速防休眠 + 硬件级防误删 + 强提醒与 24h 自动续抢引擎
+// v2.2.0 核心升级：
+// 1) 抢到卡立即将浏览器窗口强制置顶激活 + 常驻系统通知 + 三连升调提示音（面板可开关，默认开启）；
+// 2) 新增「仅限 24 小时到期自动续抢下一张」开关（跨刷新持久化追踪实例真实在线时长，满 24h 回收后自动续抢，默认开启）；
+// 3) 目标卡型扩展支持可选勾入 L4 (24G) 与 T4 (16G) 应急（默认仅勾 H100/G4/A100，勾选即纳入防误删保护）；
+// 4) 新增纯手动「🔄 检查更新」按钮（平时零后台联网，点击即查 GitHub 最新 Release 并提供一键下载横幅）。
 (() => {
   "use strict";
+  const CURRENT_VER = "2.2.0";
   if (window.top !== window) return;
-  if (window.__colabGpuGrabberVer === "2.1.1") return;
+  if (window.__colabGpuGrabberVer === CURRENT_VER) return;
   if (window.__cggTimerId) {
     clearInterval(window.__cggTimerId);
     window.__cggTimerId = null;
@@ -24,16 +24,18 @@
   const oldRoot = document.getElementById("cgg-root");
   if (oldRoot) oldRoot.remove();
   window.__colabGpuGrabberV1 = true;
-  window.__colabGpuGrabberVer = "2.1.1";
+  window.__colabGpuGrabberVer = CURRENT_VER;
 
   const IS_EXT = typeof chrome !== "undefined" && Boolean(chrome?.runtime?.id);
   const SESSION_KEY = "cgg_tab_state_v1";
   const LOCAL_PREF_KEY = "cgg_prefs_v1";
+  const VM_BIRTH_KEY = "cgg_vm_birth_v1";
+  const GITHUB_LATEST_API = "https://api.github.com/repos/liraelcelebrate-beep/colab-gpu-grabber/releases/latest";
 
-  // 独立注入模式（如未先单独加载 page-bridge.js）自动补齐与 page-bridge v2.1.1 等价的硬件守卫
-  if (!IS_EXT && window.__cggMainBridgeVer !== "2.1.1") {
+  // 独立注入模式（如未先单独加载 page-bridge.js）自动补齐与 page-bridge v2.2.0 等价的硬件守卫
+  if (!IS_EXT && window.__cggMainBridgeVer !== CURRENT_VER) {
     window.__cggMainBridgeV11 = true;
-    window.__cggMainBridgeVer = "2.1.1";
+    window.__cggMainBridgeVer = CURRENT_VER;
     const net = (window.__cggNet = window.__cggNet || {});
     net.userInfo = net.userInfo ?? null;
     net.assignments = net.assignments ?? null;
@@ -247,8 +249,8 @@
       }
       return oSend.call(this, body, ...rest);
     };
-    if (!window.__cggBridgeListenersV210) {
-      window.__cggBridgeListenersV210 = true;
+    if (!window.__cggBridgeListenersV220) {
+      window.__cggBridgeListenersV220 = true;
       document.addEventListener("cgg:set-guard", () => {
         try {
           const next = JSON.parse(document.documentElement.getAttribute("data-cgg-guard") || "{}");
@@ -327,11 +329,12 @@
                 const bm = (document.querySelector("colab-status-bar")?.innerText || "").match(FB_KNOWN_RE);
                 if (bm) signals.push({ src: "statusBar", model: fbNorm(bm[1]) });
               } catch {}
-              const highHit = signals.find((s) => fbIsHigh(s.model) || fbIsHigh(s.id));
+              const protSet = new Set((Array.isArray(req.protectedModels) ? req.protectedModels : []).map((m) => fbNorm(m)).filter(Boolean));
+              const highHit = signals.find((s) => fbIsHigh(s.model) || fbIsHigh(s.id) || (s.model && protSet.has(fbNorm(s.model))));
               const lowHit = signals.find((s) => fbIsLow(s.model));
               if (highHit || !lowHit) {
                 const reason = highHit
-                  ? `硬件拦截 [${highHit.src}]：当前为高配卡 ${fbNorm(highHit.model || highHit.id)}，严禁自动删除`
+                  ? `硬件拦截 [${highHit.src}]：当前为受保护目标卡 ${fbNorm(highHit.model || highHit.id)}，严禁自动删除`
                   : "硬件拦截：未获得权威低配卡确认，拒绝盲删";
                 net.deleteBlockedCount = Number(net.deleteBlockedCount || 0) + 1;
                 net.lastDeleteBlocked = { reason, managedId: curId || "", at: Date.now() };
@@ -367,19 +370,22 @@
   }
 
   const PREF_DEFAULTS = {
-    rotation: ["H100", "G4", "A100"],
+    rotation: ["H100", "G4", "A100"], // 默认只勾 H100/G4/A100；L4/T4 可按需手动勾选
     a100Shape: "both", // "both" | "s" | "hm"
     intervalMin: 0.5,
     maxAttempts: 0,
     waitSec: 55,
     idleWatch: true,
     preCheckAccount: true,
+    focusOnGrab: true,
+    autoRegrab24h: true,
   };
 
   const STATE_DEFAULTS = {
     running: false,
     watching: false,
     grabbedGpu: "",
+    grabbedManagedId: "",
     grabbedAt: 0,
     idleReminded: false,
     round: 0,
@@ -471,7 +477,7 @@ while True:
   const baseTitle = () => {
     const t = document.title;
     const i = t.indexOf(TITLE_SEP);
-    return i >= 0 && /^(⏳|💤|✅|⏸|⚠️)/.test(t) ? t.slice(i + 1) : t;
+    return i >= 0 && /^(⏳|💤|✅|⏸|⚠️|♻️|🎉)/.test(t) ? t.slice(i + 1) : t;
   };
   const setTitle = (prefix) => {
     const b = baseTitle();
@@ -538,28 +544,42 @@ while True:
     }
   }
 
-  function notify(title, message, sticky = false, beepFreq = 0) {
-    sendExtMsg({ type: "notify", title, message, sticky });
-    if (!IS_EXT && typeof Notification !== "undefined" && Notification.permission === "granted") {
-      try {
-        new Notification(title, { body: message, requireInteraction: Boolean(sticky) });
-      } catch {}
-    }
-    if (beepFreq > 0) {
-      try {
-        const ac = new AudioContext();
+  function playChime(freqs = [880], stepMs = 180) {
+    try {
+      const ac = new AudioContext();
+      freqs.forEach((f, idx) => {
         const osc = ac.createOscillator();
         const gain = ac.createGain();
-        osc.frequency.value = beepFreq;
-        gain.gain.value = 0.15;
+        osc.type = "triangle";
+        osc.frequency.value = f;
+        const t0 = ac.currentTime + idx * (stepMs / 1000);
+        const dur = stepMs / 1000;
+        gain.gain.setValueAtTime(0.2, t0);
+        gain.gain.exponentialRampToValueAtTime(0.01, t0 + dur);
         osc.connect(gain);
         gain.connect(ac.destination);
-        osc.start();
-        setTimeout(() => {
-          osc.stop();
-          ac.close();
-        }, 550);
+        osc.start(t0);
+        osc.stop(t0 + dur);
+      });
+      setTimeout(() => ac.close().catch(() => {}), freqs.length * stepMs + 300);
+    } catch {}
+  }
+
+  function notify(title, message, sticky = false, beepFreq = 0, showFocusBtn = false) {
+    sendExtMsg({ type: "notify", title, message, sticky, showFocusBtn });
+    if (!IS_EXT && typeof Notification !== "undefined" && Notification.permission === "granted") {
+      try {
+        const n = new Notification(title, { body: message, requireInteraction: Boolean(sticky) });
+        n.onclick = () => {
+          try { window.focus(); } catch {}
+          n.close();
+        };
       } catch {}
+    }
+    if (Array.isArray(beepFreq) && beepFreq.length) {
+      playChime(beepFreq, 200);
+    } else if (beepFreq > 0) {
+      playChime([beepFreq], 320);
     }
   }
 
@@ -898,9 +918,10 @@ while True:
     return /^(H100|G4|A100)$/i.test(String(gpuName || "").trim()) || /\b(H100|RTX\s*PRO\s*6000|G4|A100)\b|gpu-(?:h100|g4|a100)-/i.test(String(gpuName || ""));
   }
 
-  // 白名单删卡铁律：绝不对 H100/G4/A100 或未知/待确认型号执行自动释放
+  // 白名单删卡铁律：绝不对 H100/G4/A100、用户当前已勾选的目标卡（如 L4/T4）或未知型号执行自动释放
   function canAutoRelease(gpuName) {
     if (!gpuName || isProtectedHighTier(gpuName)) return false;
+    if (Array.isArray(prefs.rotation) && prefs.rotation.some((t) => TARGET_MATCH[t]?.test(gpuName))) return false;
     return /^(L4|T4|V100|P100|CPU|v\de\s*TPU|v\de-\d+.*)$/i.test(String(gpuName).trim());
   }
 
@@ -919,6 +940,11 @@ while True:
       if (!c) continue;
       const m = String(c).match(/\b(H100|RTX\s*PRO\s*6000|G4|A100)\b|gpu-(h100|g4|a100)-/i);
       if (m) return normalizeModel(m[1] || m[2]);
+      if (Array.isArray(prefs.rotation)) {
+        for (const t of prefs.rotation) {
+          if (TARGET_MATCH[t]?.test(String(c)) || new RegExp(`gpu-${t}-`, "i").test(String(c))) return t;
+        }
+      }
     }
     return "";
   }
@@ -1033,6 +1059,8 @@ while True:
     H100: /H100/i,
     G4: /\bG4\b|RTX\s*PRO\s*6000/i,
     A100: /A100/i,
+    L4: /\bL4\b/i,
+    T4: /\bT4\b/i,
   };
 
   function matchesTarget(gpuName, rotation) {
@@ -1102,6 +1130,9 @@ while True:
     const blkAt = inspectBridge()?.net?.lastBlocked?.at || 0;
     if (S.running && blkAt && Date.now() - blkAt < 5000 && /无法连接|连接失败|error|aborted|network/i.test(text)) {
       return { kind: "unavailable", text: text.slice(0, 120), el: d };
+    }
+    if (/最大时长|最长.*时[长间]|maximum\s+(?:lifetime|duration|session)|reached\s+its\s+maximum|24\s*(?:小时|hours)/i.test(text)) {
+      return { kind: "max_lifetime", text: text.slice(0, 120), el: d };
     }
     if (/使用限制|用量限制|usage limit|配额|quota exceeded/i.test(text)) {
       return { kind: "quota", text: text.slice(0, 120), el: d };
@@ -1259,6 +1290,8 @@ while True:
     H100: /^H100(\s*GPU)?$/i,
     G4: /^(G4(\s*GPU)?|RTX\s*PRO\s*6000.*)$/i,
     A100: /^A100(\s*GPU)?$/i,
+    L4: /^L4(\s*GPU)?$/i,
+    T4: /^T4(\s*GPU)?$/i,
   };
 
   async function setRuntimeType(type, desiredShape = "hm") {
@@ -1269,7 +1302,9 @@ while True:
       if (
         (type === "H100" && /\bH100\b/i.test(btnVis)) ||
         (type === "G4" && /\bG4\b/i.test(btnVis)) ||
-        (type === "A100" && /\bA100\b/i.test(btnVis) && hasHighRam === (desiredShape === "hm"))
+        (type === "A100" && /\bA100\b/i.test(btnVis) && hasHighRam === (desiredShape === "hm")) ||
+        (type === "L4" && /\bL4\b/i.test(btnVis) && hasHighRam) ||
+        (type === "T4" && /\bT4\b/i.test(btnVis) && hasHighRam)
       ) {
         return { status: "ok", skippedDialog: true };
       }
@@ -1309,8 +1344,8 @@ while True:
     }
     await sleep(220);
 
-    // 仅 A100 允许自主开关「高 RAM」（H100 / G4 固定强制高内存，switch 处于 disabled 状态）
-    if (type === "A100") {
+    // A100 按策略精确切换「高 RAM」，L4 / T4 若账号已解锁高内存开关也优先开启（H100 / G4 固定高内存为 disabled）
+    if (type === "A100" || type === "L4" || type === "T4") {
       const sw =
         deepAll("md-switch, [role=switch]", dlg).find((e) => !e.closest?.("#cgg-root")) ||
         (() => {
@@ -1388,7 +1423,7 @@ while True:
       };
     }
 
-    const direct = await bridgeAction("unassignCurrent", { expectedLowTier }, 8000);
+    const direct = await bridgeAction("unassignCurrent", { expectedLowTier, protectedModels: prefs.rotation }, 8000);
     if (direct.blocked) {
       return {
         ok: false,
@@ -1453,7 +1488,7 @@ while True:
   }
   window.__cggReleaseWakeLock = () => syncWakeAndWebLocks(false);
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible" && wantProtection && window.__colabGpuGrabberVer === "2.1.1") {
+    if (document.visibilityState === "visible" && wantProtection && window.__colabGpuGrabberVer === CURRENT_VER) {
       syncWakeAndWebLocks(true);
     }
   });
@@ -1486,21 +1521,61 @@ while True:
     addLog(`⏹ ${reason}`);
   }
 
+  // 跨刷新持久化追踪实例真实启动时刻，确保 24 小时到期续抢判定不因中途刷新网页丢失时长
+  function syncVmBirthTime() {
+    const now = Date.now();
+    const br = inspectBridge();
+    const curId = br?.current?.managedId || br?.net?.lastAssignOk?.managedId || S.grabbedManagedId || "";
+    if (!curId) return S.grabbedAt || now;
+    if (S.grabbedManagedId !== curId) {
+      S.grabbedManagedId = curId;
+      saveSession();
+    }
+    try {
+      const map = JSON.parse(localStorage.getItem(VM_BIRTH_KEY) || "{}");
+      if (!map[curId]) {
+        map[curId] = S.grabbedAt || now;
+        const entries = Object.entries(map).sort((a, b) => b[1] - a[1]).slice(0, 12);
+        localStorage.setItem(VM_BIRTH_KEY, JSON.stringify(Object.fromEntries(entries)));
+      }
+      const birth = Number(map[curId]) || S.grabbedAt || now;
+      if (!S.grabbedAt || birth < S.grabbedAt) {
+        S.grabbedAt = birth;
+        saveSession();
+      }
+      return birth;
+    } catch {
+      return S.grabbedAt || now;
+    }
+  }
+
   function onGrabSuccess(gpu) {
     setGuard("off");
     S.running = false;
     S.nextAt = 0;
     S.grabbedGpu = gpu;
+    S.grabbedManagedId = "";
     S.grabbedAt = Date.now();
     S.idleReminded = false;
-    S.watching = Boolean(prefs.idleWatch);
+    S.watching = Boolean(prefs.idleWatch || prefs.autoRegrab24h);
+    syncVmBirthTime();
     saveSession();
     setTabProtection(true);
 
-    setTitle(`✅${gpu}`);
-    addLog(`🎉 第 ${S.attempt} 次尝试成功抢到 ${gpu}！（已连接并开始计费）`);
-    notify(`🎉 抢到 ${gpu}！`, "Colab 高配运行时已连接。若跑后台服务可点面板「复制防闲置代码」。", true, 880);
-    sendExtMsg({ type: "grabbed", gpu });
+    const focusWin = prefs.focusOnGrab !== false;
+    setTitle(`🎉✅${gpu}`);
+    addLog(`🎉 第 ${S.attempt} 次尝试成功抢到 ${gpu}！（已连接并开始计费${focusWin ? " · 已触发窗口置顶提醒" : ""}）`);
+    notify(
+      `🎉 已抢到 ${gpu}！点击立即使用`,
+      `Colab ${gpu} 运行时已就绪。${prefs.autoRegrab24h ? "已开启 24h 到期自动续抢。" : "若跑后台服务可点面板复制防闲置代码。"}`,
+      true,
+      [587, 784, 1047],
+      true
+    );
+    sendExtMsg({ type: "grabbed", gpu, focusWindow: focusWin });
+    if (focusWin && !IS_EXT) {
+      try { window.focus(); } catch {}
+    }
   }
 
   async function abortColabLoopToCooldown() {
@@ -1531,7 +1606,7 @@ while True:
       pauseGrab("账号已有其它活跃会话占满配额，请先在「代码执行程序 → 管理会话」释放后再抢");
       return "paused";
     }
-    if (b.kind === "benign_notice") {
+    if (b.kind === "benign_notice" || b.kind === "max_lifetime" || b.kind === "idle_disconnect") {
       dismissSafe(b.el);
       await sleep(300);
       return "cleared";
@@ -1574,6 +1649,9 @@ while True:
           tasks.push({ type: "A100", shape: "s", rpcShape: 1, label: "A100(标准RAM)" });
           tasks.push({ type: "A100", shape: "hm", rpcShape: 2, label: "A100(高RAM)" });
         }
+      } else if (type === "L4" || type === "T4") {
+        // L4 / T4 允许高 RAM 缺货时自动回退标准 RAM（rpcShape=0 仅校验卡型，不死锁内存规格）
+        tasks.push({ type, shape: "hm", rpcShape: 0, label: type });
       } else {
         tasks.push({ type, shape: "hm", rpcShape: 1, label: type });
       }
@@ -1938,7 +2016,8 @@ while True:
     }
   }
 
-  // 防闲置看护（实时计时、20 分钟空闲提醒、意外掉线告警）
+  // 防闲置看护 + 24 小时到期自动续抢下一张
+  const AUTO_REGRAB_24H_THRESHOLD_MS = 23 * 3600 * 1000; // 满 23h+ 断开或明确弹出最大时长提示时判定为 24h 到期回收
   let lastWatchCheck = 0;
   function watchTick() {
     if (!S.watching) return;
@@ -1946,35 +2025,63 @@ while True:
     if (now - lastWatchCheck < 15000) return;
     lastWatchCheck = now;
 
-    const mins = Math.max(1, Math.floor((now - S.grabbedAt) / 60000));
+    const birthAt = syncVmBirthTime();
+    const onlineMs = Math.max(0, now - birthAt);
+    const mins = Math.max(1, Math.floor(onlineMs / 60000));
     const b = blocker();
-    if (b && b.kind === "idle_disconnect") {
-      S.watching = false;
-      saveSession();
-      setTitle("⚠️已断开");
-      addLog(`⚠️ 运行时因闲置已断开！（此前共连接约 ${mins} 分钟）`);
-      notify("⚠️ Colab 运行时已断开", `此前抢到的 ${S.grabbedGpu} 已因闲置被回收。`, true, 440);
-      return;
-    }
-
     const st = connState();
-    if (st === "disconnected") {
+    const isDisconnected = st === "disconnected" || (b && (b.kind === "idle_disconnect" || b.kind === "max_lifetime"));
+
+    if (isDisconnected) {
+      const prevGpu = S.grabbedGpu || "GPU";
+      const is24hExpiry = Boolean((b && b.kind === "max_lifetime") || onlineMs >= AUTO_REGRAB_24H_THRESHOLD_MS);
+      if (prefs.autoRegrab24h && is24hExpiry) {
+        if (b?.el) dismissSafe(b.el);
+        const hrs = (onlineMs / 3600000).toFixed(1);
+        S.watching = false;
+        S.running = true;
+        S.grabbedGpu = "";
+        S.grabbedManagedId = "";
+        S.weConnected = false;
+        S.preChecked = false;
+        S.round = 0;
+        S.attempt = 0;
+        S.nextAt = Date.now() + 2500;
+        saveSession();
+        setTabProtection(true);
+        setTitle("♻️24h续抢");
+        addLog(`♻️ ${prevGpu} 已满 24 小时到期回收（累计在线 ${hrs} 小时），自动为您续抢下一张卡！`);
+        notify(
+          `♻️ ${prevGpu} 24h 到期，正在自动续抢`,
+          `前一张卡已运行约 ${hrs} 小时到期回收，已自动开启下一轮抢卡，抢到后将再次弹窗置顶提醒您。`,
+          false,
+          [660, 880]
+        );
+        return;
+      }
+
       S.watching = false;
       saveSession();
+      setTabProtection(false);
       setTitle("⚠️已断开");
-      addLog(`⚠️ ${S.grabbedGpu} 已断开连接（共在线约 ${mins} 分钟）`);
-      notify("⚠️ Colab 已断开连接", `${S.grabbedGpu} 当前已断开，已停止计费。`, false, 440);
+      if (b && b.kind === "idle_disconnect") {
+        addLog(`⚠️ ${prevGpu} 因闲置已断开！（在线约 ${mins} 分钟，未满 24h 不自动续抢）`);
+        notify("⚠️ Colab 运行时因闲置断开", `此前抢到的 ${prevGpu} 已因闲置回收（未满 24h 未触发自动续抢）。`, true, 440);
+      } else {
+        addLog(`⚠️ ${prevGpu} 已断开连接（共在线约 ${mins} 分钟，已停止计费）`);
+        notify("⚠️ Colab 已断开连接", `${prevGpu} 当前已断开并停止计费。`, false, 440);
+      }
       return;
     }
 
     setTitle(`✅${S.grabbedGpu} (${mins}m)`);
-    if (!S.idleReminded && mins >= 20 && !anyCellBusy()) {
+    if (prefs.idleWatch && !S.idleReminded && mins >= 20 && !anyCellBusy()) {
       S.idleReminded = true;
       saveSession();
       addLog(`💡 已在线 ${mins} 分钟且无单元格运行，注意防闲置回收或及时断开停费`);
       notify(
         `💡 ${S.grabbedGpu} 已空闲连接 ${mins} 分钟`,
-        "若跑后台服务，建议点面板「复制防闲置代码」粘到单元格运行；若不用了记得断开连接并删除运行时。",
+        "若跑后台服务，建议点面板「📋 防闲置代码」粘到单元格运行；若不用了记得断开连接并删除运行时。",
         false
       );
     }
@@ -2035,9 +2142,59 @@ while True:
       `${st !== "connected" || gpu ? "✅" : "❌"} 当前连接型号：${gpu || (st === "connected" ? "未识别" : "未连接")}`,
       `${br ? "✅" : "⚠️"} MAIN 双重硬锁守卫：已就绪（拦降级 ${br?.net?.blockedCount || 0} 次 ｜ 拦误删 ${delBlk} 次）`,
       `⚡ 防休眠/防节流引擎：计时=${timerMode === "worker" ? "Worker独立线程" : "标准"} ｜ 屏幕防休眠=${wakeSentinel ? "已锁定" : "前台激活后锁定"}`,
+      `🔔 抢到强提醒=${prefs.focusOnGrab !== false ? "弹窗置顶+通知+响铃" : "仅通知"} ｜ 24h到期自动续抢=${prefs.autoRegrab24h !== false ? "已开启" : "关闭"}`,
       `${b ? "⚠️" : "✅"} 弹窗检测：${b ? b.kind + " - " + b.text.slice(0, 40) : "无异常弹窗"}`,
     ];
-    addLog("🔍 自检结果 (v2.1.1 极速版)：\n" + lines.join("\n"));
+    addLog(`🔍 自检结果 (v${CURRENT_VER})：\n` + lines.join("\n"));
+  }
+
+  function compareSemver(a, b) {
+    const pa = String(a || "").replace(/^v/i, "").trim().split(".").map((n) => parseInt(n, 10) || 0);
+    const pb = String(b || "").replace(/^v/i, "").trim().split(".").map((n) => parseInt(n, 10) || 0);
+    for (let i = 0; i < 3; i++) {
+      if ((pa[i] || 0) > (pb[i] || 0)) return 1;
+      if ((pa[i] || 0) < (pb[i] || 0)) return -1;
+    }
+    return 0;
+  }
+
+  async function fetchLatestReleaseManual() {
+    if (IS_EXT && chrome.runtime?.sendMessage) {
+      return new Promise((resolve) => {
+        chrome.runtime.sendMessage({ type: "checkUpdate" }, (res) => {
+          if (chrome.runtime.lastError || !res) {
+            resolve({ ok: false, error: chrome.runtime.lastError?.message || "扩展后台未响应" });
+          } else {
+            resolve(res);
+          }
+        });
+      });
+    }
+    try {
+      const r = await fetch(GITHUB_LATEST_API, {
+        headers: { Accept: "application/vnd.github+json" },
+        cache: "no-store",
+      });
+      if (!r.ok) return { ok: false, error: `GitHub API HTTP ${r.status}` };
+      const data = await r.json();
+      const tag = String(data?.tag_name || "").trim();
+      const assets = Array.isArray(data?.assets) ? data.assets : [];
+      const zipAsset = assets.find((a) => /\.zip$/i.test(String(a?.name || "")));
+      return {
+        ok: true,
+        tag,
+        title: String(data?.name || tag),
+        htmlUrl: String(data?.html_url || "https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases/latest"),
+        zipUrl: String(
+          zipAsset?.browser_download_url ||
+            (tag
+              ? `https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases/download/${tag}/colab-gpu-grabber-${tag}.zip`
+              : "https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases/latest")
+        ),
+      };
+    } catch (e) {
+      return { ok: false, error: e?.message || String(e) };
+    }
   }
 
   tickHandler = async () => {
@@ -2057,27 +2214,30 @@ while True:
     window.__cggTimerId = setInterval(tickHandler, 1000);
   }
 
-  // ---------------- 中文悬浮窗 UI (v2.1.1) ----------------
+  // ---------------- 中文悬浮窗 UI (v2.2.0) ----------------
   const root = document.createElement("div");
   root.id = "cgg-root";
-  root.dataset.ver = "2.1.1";
+  root.dataset.ver = CURRENT_VER;
   root.style.cssText =
-    "position:fixed;left:18px;bottom:18px;z-index:2147483647;width:324px;background:#ffffff;color:#1f2328;" +
+    "position:fixed;left:18px;bottom:18px;z-index:2147483647;width:334px;background:#ffffff;color:#1f2328;" +
     "border:1px solid #d0d7de;border-radius:12px;box-shadow:0 8px 24px rgba(0,0,0,.16);" +
     "font:12.5px/1.45 system-ui,-apple-system,'Microsoft YaHei',sans-serif;user-select:none;";
   root.innerHTML = `
     <div id="cgg-hdr" style="display:flex;justify-content:space-between;align-items:center;padding:9px 12px;background:#f6f8fa;border-bottom:1px solid #eaeef2;border-radius:12px 12px 0 0;cursor:move;">
-      <strong style="font-size:13px;">⚡ Colab GPU 抢卡助手 <span style="font-weight:400;font-size:11px;color:#0969da;">v2.1.1 · 极速防休眠</span></strong>
+      <strong style="font-size:13px;">⚡ Colab GPU 抢卡助手 <span style="font-weight:400;font-size:11px;color:#0969da;">v${CURRENT_VER}</span></strong>
       <div>
         <span id="cgg-min" title="折叠 / 展开" style="cursor:pointer;padding:2px 6px;color:#57606a;font-weight:bold;">—</span>
       </div>
     </div>
     <div id="cgg-body" style="padding:10px 12px;">
-      <div style="margin-bottom:5px;font-weight:600;color:#24292f;">目标卡型（同轮顺位连试 · 自动防降级）</div>
-      <div style="display:flex;gap:12px;margin-bottom:7px;">
+      <div id="cgg-upd-box" style="display:none;margin-bottom:8px;padding:7px 9px;background:#dafbe1;border:1px solid #82e596;border-radius:7px;font-size:11.5px;color:#116329;"></div>
+      <div style="margin-bottom:5px;font-weight:600;color:#24292f;">目标卡型（同轮顺位连试 · 勾选即防误删）</div>
+      <div style="display:flex;flex-wrap:wrap;gap:6px 11px;margin-bottom:7px;">
         <label style="cursor:pointer;"><input type="checkbox" data-t="H100"> H100</label>
         <label style="cursor:pointer;"><input type="checkbox" data-t="G4"> G4 (96G)</label>
         <label style="cursor:pointer;"><input type="checkbox" data-t="A100"> A100</label>
+        <label style="cursor:pointer;color:#57606a;" title="应急可选 24G 显存卡"><input type="checkbox" data-t="L4"> L4 (24G)</label>
+        <label style="cursor:pointer;color:#57606a;" title="应急可选 16G 显存卡"><input type="checkbox" data-t="T4"> T4 (16G)</label>
       </div>
       <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:7px;font-size:12px;">
         <span style="color:#444;">A100 内存策略</span>
@@ -2097,6 +2257,14 @@ while True:
           <input id="cgg-max" type="number" min="0" max="999" style="width:46px;padding:2px 4px;border:1px solid #d0d7de;border-radius:4px;">
         </label>
       </div>
+      <label style="display:flex;align-items:center;gap:6px;margin-bottom:4px;cursor:pointer;color:#1f2328;font-weight:500;">
+        <input id="cgg-focus-alert" type="checkbox">
+        <span>🔔 抓到卡立即将窗口弹窗置顶 + 通知响铃</span>
+      </label>
+      <label style="display:flex;align-items:center;gap:6px;margin-bottom:4px;cursor:pointer;color:#1f2328;font-weight:500;">
+        <input id="cgg-regrab-24h" type="checkbox">
+        <span>♻️ 仅限 24 小时到期后自动续抢下一张</span>
+      </label>
       <label style="display:flex;align-items:center;gap:6px;margin-bottom:4px;cursor:pointer;color:#444;">
         <input id="cgg-precheck" type="checkbox">
         <span>开抢前自动检测号内是否已有卡</span>
@@ -2109,22 +2277,25 @@ while True:
         <button id="cgg-start" style="flex:1;padding:7px 0;border:0;border-radius:6px;background:#1a73e8;color:#fff;font-weight:600;cursor:pointer;">开始抢卡</button>
         <button id="cgg-stop" style="flex:1;padding:7px 0;border:1px solid #d0d7de;border-radius:6px;background:#f6f8fa;color:#24292f;cursor:pointer;">停止</button>
       </div>
-      <div style="display:flex;gap:5px;margin-bottom:8px;">
-        <button id="cgg-acct" title="检查本账号是否已占有 GPU" style="flex:2;padding:5px 0;border:1px dashed #8c959f;border-radius:6px;background:#fff;color:#1a73e8;font-size:11.5px;cursor:pointer;">
+      <div style="display:flex;gap:4px;margin-bottom:8px;">
+        <button id="cgg-acct" title="检查本账号是否已占有 GPU" style="flex:1.7;padding:5px 0;border:1px dashed #8c959f;border-radius:6px;background:#fff;color:#1a73e8;font-size:11px;cursor:pointer;">
           🔎 查号内卡
         </button>
-        <button id="cgg-copy" style="flex:2.2;padding:5px 0;border:1px dashed #8c959f;border-radius:6px;background:#fff;color:#0969da;font-size:11.5px;cursor:pointer;">
+        <button id="cgg-copy" title="复制前台防闲置心跳 Python 代码" style="flex:1.9;padding:5px 0;border:1px dashed #8c959f;border-radius:6px;background:#fff;color:#0969da;font-size:11px;cursor:pointer;">
           📋 防闲置代码
         </button>
-        <button id="cgg-check" title="检查插件能否识别当前 Colab 页面" style="flex:1.5;padding:5px 0;border:1px dashed #8c959f;border-radius:6px;background:#fff;color:#57606a;font-size:11.5px;cursor:pointer;">
+        <button id="cgg-check" title="检查插件能否识别当前 Colab 页面" style="flex:1.2;padding:5px 0;border:1px dashed #8c959f;border-radius:6px;background:#fff;color:#57606a;font-size:11px;cursor:pointer;">
           🔍 自检
+        </button>
+        <button id="cgg-update" title="手动检查 GitHub 是否有新版本可下载（平时不联网）" style="flex:1.6;padding:5px 0;border:1px dashed #2da44e;border-radius:6px;background:#fff;color:#1a7f37;font-size:11px;cursor:pointer;">
+          🔄 检查更新
         </button>
       </div>
       <div id="cgg-status" style="padding:6px 8px;background:#f3f6fb;border-radius:6px;font-size:12px;word-break:break-all;"></div>
       <div id="cgg-cu" style="margin-top:4px;font-size:11px;color:#0969da;display:none;"></div>
       <div id="cgg-stats" style="margin-top:3px;font-size:11px;color:#57606a;"></div>
       <div id="cgg-log" style="margin-top:6px;max-height:130px;overflow:auto;font:11px/1.4 Consolas,monospace;color:#57606a;white-space:pre-wrap;user-select:text;"></div>
-      <div style="margin-top:6px;font-size:11px;color:#8c959f;">⚡ v2.1.1 极速防休眠+Worker防节流+五层防误删硬锁（绝不误删 H100/G4/A100）。</div>
+      <div style="margin-top:6px;font-size:11px;color:#8c959f;">⚡ v${CURRENT_VER} 抢到强制置顶+24h到期自动续抢+五层防误删硬锁。</div>
     </div>
   `;
   document.body.appendChild(root);
@@ -2166,6 +2337,8 @@ while True:
     $("#cgg-a100-shape").value = prefs.a100Shape || "both";
     $("#cgg-int").value = prefs.intervalMin;
     $("#cgg-max").value = prefs.maxAttempts;
+    $("#cgg-focus-alert").checked = prefs.focusOnGrab !== false;
+    $("#cgg-regrab-24h").checked = prefs.autoRegrab24h !== false;
     $("#cgg-precheck").checked = prefs.preCheckAccount !== false;
     $("#cgg-watch").checked = Boolean(prefs.idleWatch);
   }
@@ -2178,6 +2351,8 @@ while True:
       a100Shape: $("#cgg-a100-shape").value || "both",
       intervalMin: Math.max(0.4, Number($("#cgg-int").value) || 0.5),
       maxAttempts: Math.min(999, Math.max(0, Math.floor(Number($("#cgg-max").value)) || 0)),
+      focusOnGrab: $("#cgg-focus-alert").checked,
+      autoRegrab24h: $("#cgg-regrab-24h").checked,
       preCheckAccount: $("#cgg-precheck").checked,
       idleWatch: $("#cgg-watch").checked,
     };
@@ -2186,6 +2361,20 @@ while True:
     savePrefsStorage(prefs);
     return rotation;
   }
+
+  // 用户在运行/看护中途随时勾选目标卡、提醒或 24h 续抢开关时立即持久化生效
+  root.querySelectorAll("input[data-t]").forEach((el) => {
+    el.addEventListener("change", () => readPrefsFromUi());
+  });
+  ["#cgg-focus-alert", "#cgg-regrab-24h", "#cgg-precheck", "#cgg-watch", "#cgg-a100-shape", "#cgg-int", "#cgg-max"].forEach((sel) => {
+    $(sel)?.addEventListener("change", () => {
+      readPrefsFromUi();
+      if (S.grabbedGpu && connState() === "connected") {
+        S.watching = Boolean(prefs.idleWatch || prefs.autoRegrab24h);
+        saveSession();
+      }
+    });
+  });
 
   let lastLogText = "";
   function render() {
@@ -2233,7 +2422,7 @@ while True:
     if (S.running || loopBusy) return;
     const rotation = readPrefsFromUi();
     if (!rotation.length) {
-      alert("请至少勾选一种目标 GPU 卡型（H100 / G4 / A100）。");
+      alert("请至少勾选一种目标 GPU 卡型（H100 / G4 / A100 / L4 / T4）。");
       return;
     }
     if (!IS_EXT && typeof Notification !== "undefined" && Notification.permission === "default") {
@@ -2251,9 +2440,9 @@ while True:
     saveSession();
     setTabProtection(true);
     addLog(
-      `🚀 启动 v2.1.1 极速抢卡：${rotation.join(" → ")}（A100:${prefs.a100Shape}，轮间约 ${prefs.intervalMin} 分钟，${
-        unlimited() ? "不限次数直至抢到" : "最多 " + prefs.maxAttempts + " 次"
-      }）`
+      `🚀 启动 v${CURRENT_VER} 抢卡：${rotation.join(" → ")}（A100:${prefs.a100Shape}，轮间约 ${prefs.intervalMin} 分钟，24h续抢:${
+        prefs.autoRegrab24h ? "开" : "关"
+      }，${unlimited() ? "不限次数直至抢到" : "最多 " + prefs.maxAttempts + " 次"}）`
     );
     loopBusy = true;
     try {
@@ -2266,6 +2455,81 @@ while True:
   $("#cgg-stop").onclick = () => stopAll("已手动停止");
   $("#cgg-acct").onclick = () => manualAccountCheck();
   $("#cgg-check").onclick = () => selfCheck();
+
+  function renderUpdateBanner(info) {
+    const box = $("#cgg-upd-box");
+    box.textContent = "";
+    box.style.display = "";
+
+    const topRow = document.createElement("div");
+    topRow.style.cssText = "display:flex;justify-content:space-between;align-items:center;font-weight:600;margin-bottom:4px;";
+    const titleSpan = document.createElement("span");
+    titleSpan.textContent = `🎉 发现新版本 ${info.tag}（当前 v${CURRENT_VER}）`;
+    const closeSpan = document.createElement("span");
+    closeSpan.textContent = "✕";
+    closeSpan.title = "关闭提示";
+    closeSpan.style.cssText = "cursor:pointer;padding:0 4px;color:#1a7f37;";
+    closeSpan.onclick = () => { box.style.display = "none"; };
+    topRow.append(titleSpan, closeSpan);
+
+    const descDiv = document.createElement("div");
+    descDiv.style.cssText = "margin-bottom:6px;color:#24292f;word-break:break-word;";
+    descDiv.textContent = info.title || info.tag;
+
+    const btnRow = document.createElement("div");
+    btnRow.style.cssText = "display:flex;gap:8px;align-items:center;";
+    const dlLink = document.createElement("a");
+    dlLink.href = /^https:\/\/github\.com\//i.test(info.zipUrl)
+      ? info.zipUrl
+      : "https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases/latest";
+    dlLink.target = "_blank";
+    dlLink.rel = "noopener noreferrer";
+    dlLink.textContent = "📥 一键下载最新安装包 (.zip)";
+    dlLink.style.cssText =
+      "padding:3px 8px;background:#1f883d;color:#fff;border-radius:5px;text-decoration:none;font-weight:600;font-size:11px;";
+
+    const relLink = document.createElement("a");
+    relLink.href = /^https:\/\/github\.com\//i.test(info.htmlUrl)
+      ? info.htmlUrl
+      : "https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases/latest";
+    relLink.target = "_blank";
+    relLink.rel = "noopener noreferrer";
+    relLink.textContent = "更新说明 ↗";
+    relLink.style.cssText = "color:#0969da;text-decoration:none;font-size:11px;";
+
+    btnRow.append(dlLink, relLink);
+    box.append(topRow, descDiv, btnRow);
+  }
+
+  let checkingUpdate = false;
+  $("#cgg-update").onclick = async () => {
+    if (checkingUpdate) return;
+    checkingUpdate = true;
+    const btn = $("#cgg-update");
+    const origText = "🔄 检查更新";
+    btn.textContent = "⏳ 检查中…";
+    try {
+      const res = await fetchLatestReleaseManual();
+      if (!res.ok || !res.tag) {
+        addLog(`⚠️ 检查更新失败：${res.error || "未获取到版本信息"}`);
+        btn.textContent = "⚠️ 稍后重试";
+        setTimeout(() => { btn.textContent = origText; }, 2500);
+        return;
+      }
+      if (compareSemver(res.tag, CURRENT_VER) > 0) {
+        renderUpdateBanner(res);
+        addLog(`🎉 发现 GitHub 新版本 ${res.tag}：${res.title}（可点面板顶部绿色按钮下载）`);
+        btn.textContent = `🎉 有新版 ${res.tag}`;
+      } else {
+        $("#cgg-upd-box").style.display = "none";
+        addLog(`✅ 当前已是最新版本 (v${CURRENT_VER}，GitHub 最新 Release: ${res.tag})`);
+        btn.textContent = "✅ 已是最新";
+        setTimeout(() => { btn.textContent = origText; }, 2800);
+      }
+    } finally {
+      checkingUpdate = false;
+    }
+  };
 
   $("#cgg-copy").onclick = async () => {
     try {

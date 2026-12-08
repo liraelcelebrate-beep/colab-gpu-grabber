@@ -1,10 +1,13 @@
 {
   "manifest_version": 3,
   "name": "GPU 抢卡助手 (for Google Colab)",
-  "version": "2.1.1",
-  "description": "打开 Google Colab 一键检测号内卡与计算单元、拦截 L4/T4 后台降级、支持 A100 标准/高 RAM 双池抢 H100/G4/A100 并开启防闲置看护。",
+  "version": "2.2.0",
+  "description": "Google Colab 自动抢 H100/G4/A100（可选 L4/T4），内置五层防误删硬锁、防降级守卫、抢到强制弹窗置顶提醒、24h 到期自动续抢与手动检查更新。",
   "permissions": ["storage", "notifications"],
-  "host_permissions": ["https://colab.research.google.com/*"],
+  "host_permissions": [
+    "https://colab.research.google.com/*",
+    "https://api.github.com/*"
+  ],
   "background": {
     "service_worker": "background.js"
   },

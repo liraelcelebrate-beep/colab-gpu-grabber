@@ -2,7 +2,7 @@
 
 <a href="https://linux.do/"><img src="https://shorturl.at/ggSqS" /></a>
 
-> ### **[📥 点击直接下载安装包 (colab-gpu-grabber-v2.1.1.zip)](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases/download/v2.1.1/colab-gpu-grabber-v2.1.1.zip)** · **[Direct Download (.zip)](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases/download/v2.1.1/colab-gpu-grabber-v2.1.1.zip)**
+> ### **[📥 点击直接下载安装包 (colab-gpu-grabber-v2.2.0.zip)](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases/download/v2.2.0/colab-gpu-grabber-v2.2.0.zip)** · **[Direct Download (.zip)](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases/download/v2.2.0/colab-gpu-grabber-v2.2.0.zip)**
 > 下载解压后，在 Chrome 打开 `chrome://extensions` → 开启「开发者模式」→ 点「加载已解压的扩展程序」选中解压后的文件夹即可使用！
 
 [中文说明](#-中文说明) · [English](#-english) · [Releases](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases)
@@ -17,15 +17,13 @@
 
 ### ✨ 核心功能
 - **一键开抢，零代码侵入**：自动在 Colab 左下角注入可拖动、可折叠的中文悬浮面板，无需改动笔记本单元格；同时支持扩展模式与独立控制台注入双模运行。
-- **五层防误删硬锁（v2.1 核心升级 · Fail-Closed 架构）**：默认拒绝一切模糊删卡操作——① 全渠道型号识别（`CreateAssignment` / `GetAssignment` + `/api/colab/resources` 硬件名 + `kernel.getEndpoint()` + 底栏状态），出现 `(GPU)` 绝不误判为 `CPU`；② 白名单自动释放（仅限确认是 `L4 / T4 / V100 / P100 / CPU / TPU` 才允许自动清理，`H100 / G4 / A100` 永久禁止自动删除）；③ `MAIN` 世界 `unassignCurrent` 多源硬件预检哨兵；④ 浏览器网络层 `DeleteAssignment` 单次令牌硬闸门；⑤ 超时压线复核与会话终止弹窗保护。
-- **防 `L4 / T4` 后台静默降级拦截守卫（v2.0+）**：Colab 在高配卡无库存时会在前端后台悄悄继续尝试 `L4 / T4` 导致冷却期误连扣费。扩展通过 `MAIN` 世界守卫精准拦截非目标型号与冷却期重试请求，彻底做到 **0 误连、0 浪费计算单元**。
-- **A100 双内存池策略**：`A100` 拆分为「**标准 RAM (~9.6 CU/h)**」与「**高 RAM (~13.1 CU/h)**」两个独立资源池，默认「**标准 + 高RAM 双试**」，避免锁死高 RAM 错过标准 RAM `A100` 库存。
+- **抓到卡立即弹窗置顶强提醒（v2.2.0 新增 · 默认开启）**：命中目标卡瞬间，自动把 Colab 所在的浏览器窗口**直接拉到电脑屏幕最前端激活**，同时触发**系统常驻桌面通知（带“立即切换”按钮）+ 三连升调提示音**，彻底解决抢到卡没注意导致空挂回收的问题（面板可随时开关）。
+- **仅限 24 小时到期自动续抢下一张（v2.2.0 新增 · 默认开启）**：跨页面刷新持久化追踪当前实例真实启动时间；当运行满 24 小时被 Colab 强制回收断开时，自动关掉断线提示框并无缝续抢下一张目标卡（中途手动断卡或短时闲置断开绝不误触发重抢）。
+- **全卡型覆盖 + 纯手动版本检查更新（v2.2.0 新增）**：在默认勾选 `H100 / G4 (96G) / A100` 基础上，新增可选 **`L4 (24G)`** 与 **`T4 (16G)`** 应急勾选框（勾选即纳入防误删保护）；新增 **「🔄 检查更新」** 按钮（平时零后台联网，仅点击时查询 GitHub 最新 Release 并在面板内提供一键下载）。
+- **五层防误删硬锁（v2.1+ · Fail-Closed 架构）**：默认拒绝一切模糊删卡操作——① 全渠道型号识别（`CreateAssignment` / `GetAssignment` + `/api/colab/resources` 硬件名 + `kernel.getEndpoint()` + 底栏状态），出现 `(GPU)` 绝不误判为 `CPU`；② 白名单自动释放（`H100 / G4 / A100` 及已勾选目标卡永久禁止自动删除）；③ `MAIN` 世界 `unassignCurrent` 多源硬件预检哨兵；④ 浏览器网络层 `DeleteAssignment` 单次令牌硬闸门；⑤ 超时压线复核与会话终止弹窗保护。
+- **防 `L4 / T4` 后台静默降级拦截 + A100 双内存池策略**：`MAIN` 世界守卫精准拦截未勾选的低配降级回退请求，做到 **0 误连、0 浪费计算单元**；`A100` 支持「**标准 RAM (~9.6 CU/h) + 高 RAM (~13.1 CU/h)**」同轮双试。
 - **直连 Kernel 会话探测 + 实时 CU 监控 + `AssignFailure [4]` 捕获**：无需弹出「管理会话」窗口即可静默查清号内占额高配卡；实时显示 CU 余额与消耗速率；兼容 2026 版嵌套 Shadow DOM「RAM/磁盘」连接态识别与 Material Web 3 弹窗清理。
-- **Web Worker 防后台节流 + 屏幕防休眠锁（v2.1.1 新增）**：抢卡与看护期间启用 `Web Worker` 独立线程计时（规避 Chrome 后台标签 60s 定时器冻结）、`Screen WakeLock`（自动阻止电脑休眠断网停抢）、`WebLocks` 与 `autoDiscardable: false` 多重保活；轮间间隔最低支持 **0.4 分钟（默认 0.5 分钟，带 ±20% 随机抖动；最多次数填 `0` 为持续抢到为止）**。
-- **抢到即停 + 多重提醒 + 防闲置看护**：
-  - 抢到目标卡后立即停止轮询，触发**桌面通知 + 提示音 + 标签页标题提示**，并通知其它抢卡标签页自动停止；
-  - 实时显示在线计费时长，空闲满 20 分钟提醒防回收，内置 **「📋 防闲置代码」** 一键复制；
-  - 内置 **「🔍 自检」** 按钮，遇到 **人机验证（reCAPTCHA）、配额限制或未知弹窗立即安全暂停**并提醒人工处理。
+- **Web Worker 防后台节流 + 屏幕防休眠锁**：抢卡与看护期间启用 `Web Worker` 独立线程计时、`Screen WakeLock`（自动阻止电脑休眠断网停抢）、`WebLocks` 与 `autoDiscardable: false` 多重保活；轮间间隔最低支持 **0.4 分钟（默认 0.5 分钟，带 ±20% 随机抖动）**。
 
 ### 🏗️ 架构与抢卡状态机
 
@@ -86,14 +84,13 @@ flowchart TD
 ```
 
 ### 📦 安装方法（30 秒）
-1. 点击上方 **[📥 直接下载 colab-gpu-grabber-v2.1.1.zip](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases/download/v2.1.1/colab-gpu-grabber-v2.1.1.zip)** 并解压到本地。
+1. 点击上方 **[📥 直接下载 colab-gpu-grabber-v2.2.0.zip](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases/download/v2.2.0/colab-gpu-grabber-v2.2.0.zip)** 并解压到本地。
 2. Chrome 地址栏打开 `chrome://extensions`（Edge 打开 `edge://extensions`），开启右上角 **开发者模式**。
 3. 点击左上角 **加载已解压的扩展程序**，选择解压出来的 `colab-gpu-grabber` 文件夹。
 
 ### 🚀 使用方法
 1. 打开任意 Google Colab 笔记本（https://colab.research.google.com/ ）。
-2. 在左下角 **⚡ Colab GPU 抢卡助手** 面板中勾选目标卡型（`H100` / `G4` / `A100`），设置重试间隔与最多次数。
-3. 点击 **开始抢卡** 即可挂机等待（也可点击浏览器工具栏扩展图标随时显示/隐藏面板）。
+2. 在左下角 **⚡ Colab GPU 抢卡助手** 面板中勾选目标卡型（默认 `H100` / `G4` / `A100`，应急可额外勾上 `L4` / `T4`），按需开启「抓到弹窗置顶」与「24h 到期自动续抢」，点击 **开始抢卡** 即可挂机等待（也可随时点击 **「🔄 检查更新」** 获取最新版本）。
 
 ### ⚠️ 注意事项
 - `H100` / `G4` / `A100` 需要账号本身具备 **Colab Pro / Pro+** 订阅或可用计算单元。
@@ -139,12 +136,12 @@ A standalone **Chrome / Edge Extension (Manifest V3)** for Google Colab — **no
 
 ### ✨ Features
 - **Zero-Setup Floating Panel**: Automatically injects a draggable, collapsible floating control panel on `colab.research.google.com` (supports both Chrome Extension MV3 mode and standalone script injection).
-- **5-Layer Fail-Closed Anti-False-Delete Hardware Guard (New in v2.1)**: Eliminates accidental release of freshly connected `H100 / G4 / A100` GPUs via multi-source detection (`CreateAssignment`/`GetAssignment` + `/api/colab/resources` + `kernel.getEndpoint()` + status bar), strict low-tier auto-release whitelist (`L4/T4/V100/P100/CPU/TPU` only; `H100/G4/A100` are permanently protected), `MAIN`-world pre-flight verification before `unassignCurrentVm`, and a network-layer single-use token lock on `RuntimeService/DeleteAssignment`.
-- **Zero-Wait `L4 / T4` Fallback Blocker**: Intercepts Colab's background downgrade requests in the `MAIN`-world guard for **zero unwanted L4/T4 connections and zero wasted CUs**.
-- **A100 Dual-RAM Pool Strategy**: Splits `A100` into **Standard-RAM (~9.6 CU/h)** and **High-RAM (~13.1 CU/h)** pools (defaults to testing **both** per round).
-- **Direct Kernel Session Inspection & Live CU Telemetry**: Silently checks account-wide active GPUs, reads nested Shadow DOM connection status (`RAM/Disk`), displays live CU balance and burn rate, and catches `AssignFailure [4]` immediately.
-- **Unthrottled Web Worker Timer & Screen WakeLock (New in v2.1.1)**: Runs timers on a dedicated `Web Worker` thread, acquires `Screen WakeLock` (prevents OS auto-sleep while visible) + `WebLocks` + `autoDiscardable: false`, and supports retry intervals down to **0.4 min (default 0.5 min ±20% jitter)**.
-- **Stop & Notify + Idle Watch + Safe Pause**: Plays an audio chime, sends an OS notification, tracks live connected minutes, offers one-click Python keepalive code, and **immediately pauses on any CAPTCHA, quota dialog, or unexpected prompt**.
+- **Pop-to-Front Instant Grab Alert (New in v2.2.0 · On by Default)**: Immediately brings your Colab browser window and tab to the front of your screen on grab success, paired with a sticky OS notification (with one-click focus action) and a 3-note ascending chime.
+- **24-Hour Expiry Auto-Regrab (New in v2.2.0 · On by Default)**: Persistently tracks true VM uptime across page reloads and automatically grabs your next target GPU **only** when Colab's 24-hour maximum session lifetime expires (manual or short idle disconnects never trigger unwanted re-grabs).
+- **Optional `L4 (24G)` / `T4 (16G)` Targets & Manual-Only Update Check (New in v2.2.0)**: Adds optional `L4` and `T4` target checkboxes (protected whenever checked) and a zero-telemetry manual **🔄 Check Update** button that queries GitHub Releases only on click.
+- **5-Layer Fail-Closed Anti-False-Delete Hardware Guard (v2.1+)**: Eliminates accidental release of freshly connected `H100 / G4 / A100` (and user-selected) GPUs via multi-source detection, strict auto-release whitelist, `MAIN`-world pre-flight verification before `unassignCurrentVm`, and a network-layer single-use token lock on `RuntimeService/DeleteAssignment`.
+- **Zero-Wait Fallback Blocker & A100 Dual-RAM Pool Strategy**: Intercepts unselected background downgrades for **zero wasted CUs** and tests both **Standard-RAM (~9.6 CU/h)** and **High-RAM (~13.1 CU/h)** A100 pools.
+- **Direct Kernel Session Inspection, Live CU Telemetry & Unthrottled Worker/WakeLock Engine**: Silently checks account-wide active GPUs, displays live CU balance/burn rate, prevents OS sleep via `Screen WakeLock` and background throttling via `Web Worker` timers (intervals down to **0.4 min**), and pauses safely on any CAPTCHA or quota prompt.
 
 ### 🏗️ Architecture & State Machine
 ```mermaid
@@ -173,13 +170,13 @@ flowchart TD
 ```
 
 ### 📦 Installation
-1. Download **[colab-gpu-grabber-v2.1.1.zip](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases/download/v2.1.1/colab-gpu-grabber-v2.1.1.zip)** and extract it.
+1. Download **[colab-gpu-grabber-v2.2.0.zip](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases/download/v2.2.0/colab-gpu-grabber-v2.2.0.zip)** and extract it.
 2. Open `chrome://extensions` (or `edge://extensions`) and enable **Developer mode**.
 3. Click **Load unpacked** and select the extracted `colab-gpu-grabber` folder.
 
 ### 🚀 Usage
 1. Open any notebook on https://colab.research.google.com/.
-2. In the bottom-left **⚡ Colab GPU 抢卡助手** panel, select your target GPUs (`H100` / `G4` / `A100`), adjust the interval and max attempts, and click **开始抢卡 (Start)**.
+2. In the bottom-left **⚡ Colab GPU 抢卡助手** panel, select your target GPUs (`H100` / `G4` / `A100`, plus optional `L4` / `T4`), toggle pop-to-front alert and 24h auto-regrab as desired, and click **开始抢卡 (Start)** (or click **🔄 检查更新** anytime to check GitHub Releases manually).
 3. Remember to choose **Runtime → Disconnect and delete runtime** when finished — closing the browser tab alone does not stop billing.
 
 ### 📊 2026 Google Colab GPU & Compute Unit Reference

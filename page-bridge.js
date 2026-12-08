@@ -1,4 +1,4 @@
-// Colab GPU 抢卡助手 - MAIN 世界只读状态桥与硬核防误删守卫 (page-bridge.js) v2.1.1
+// Colab GPU 抢卡助手 - MAIN 世界只读状态桥与硬核防误删守卫 (page-bridge.js) v2.2.0
 // 多重防误删保障（Fail-Closed 架构）：
 // 1) 旁路实时采集 GetUserInfo / ListAssignments / CreateAssignment / GetAssignment / /api/colab/resources；
 // 2) 直接读取 kernel.getEndpoint() / getCurrentSession() / runtime 获取真实硬件型号，杜绝未渲染完误判为 CPU；
@@ -7,7 +7,7 @@
 // 4) 网络层（fetch + XHR）对 RuntimeService/DeleteAssignment 实施单次令牌与高配卡 ID 硬拦截。
 (() => {
   "use strict";
-  const VER = "2.1.1";
+  const VER = "2.2.0";
   if (window.__cggMainBridgeVer === VER) return;
   window.__cggMainBridgeV11 = true;
   window.__cggMainBridgeVer = VER;
@@ -424,7 +424,7 @@
     };
   }
 
-  async function preflightVerifySafeDelete(k, expectedLowTier) {
+  async function preflightVerifySafeDelete(k, expectedLowTier, protectedModels = []) {
     const signals = [];
     let curManagedId = "";
 
@@ -491,15 +491,20 @@
       if (bm) signals.push({ src: "statusBar", model: normModel(bm[1]) });
     } catch {}
 
-    // 硬规则 1：任何渠道一旦出现 H100 / G4 / A100，立刻熔断拦截
-    const highHit = signals.find((s) => isHighTier(s.model) || isHighTier(s.id));
+    // 硬规则 1：任何渠道一旦出现 H100 / G4 / A100 或用户本次已勾选的目标卡型（如 L4/T4），立刻熔断拦截
+    const protectedSet = new Set(
+      (Array.isArray(protectedModels) ? protectedModels : []).map((m) => normModel(m)).filter(Boolean)
+    );
+    const highHit = signals.find(
+      (s) => isHighTier(s.model) || isHighTier(s.id) || (s.model && protectedSet.has(normModel(s.model)))
+    );
     if (highHit) {
       return {
         allow: false,
         blocked: true,
         actualModel: normModel(highHit.model || highHit.id),
         managedId: curManagedId || highHit.id || "",
-        reason: `硬件拦截 [${highHit.src}]：当前为高配卡 ${normModel(highHit.model || highHit.id)}，严禁自动删除`,
+        reason: `硬件拦截 [${highHit.src}]：当前为受保护目标卡 ${normModel(highHit.model || highHit.id)}，严禁自动删除`,
       };
     }
 
@@ -539,8 +544,8 @@
   window.__cggInspectFn = inspectColabState;
   window.__cggVerifySafeDeleteFn = preflightVerifySafeDelete;
 
-  if (!window.__cggBridgeListenersV210) {
-    window.__cggBridgeListenersV210 = true;
+  if (!window.__cggBridgeListenersV220) {
+    window.__cggBridgeListenersV220 = true;
 
     document.addEventListener("cgg:inspect", () => {
       try {
@@ -586,7 +591,7 @@
             out = { ok: false, error: "no_kernel_api" };
           } else {
             const verifyFn = window.__cggVerifySafeDeleteFn || preflightVerifySafeDelete;
-            const check = await verifyFn(k, req.expectedLowTier || "");
+            const check = await verifyFn(k, req.expectedLowTier || "", req.protectedModels || []);
             if (!check.allow) {
               net.deleteBlockedCount = Number(net.deleteBlockedCount || 0) + 1;
               net.lastDeleteBlocked = { reason: check.reason, managedId: check.managedId || "", at: Date.now() };
