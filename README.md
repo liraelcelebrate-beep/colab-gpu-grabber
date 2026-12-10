@@ -9,7 +9,9 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-0f172a?style=flat-square" alt="MIT License" /></a>
 </p>
 
-<a href="https://linux.do/"><img src="https://shorturl.at/ggSqS" /></a>
+<a href="https://linux.do/"><img src="https://shorturl.at/ggSqS" alt="LINUX DO" /></a>
+
+> 🤝 致谢 **[LINUX DO 社区 (https://linux.do/)](https://linux.do/)** 的交流与支持！
 
 > ### **[📥 点击直接下载第三代安装包 (colab-gpu-grabber-v3.0.0.zip)](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases/download/v3.0.0/colab-gpu-grabber-v3.0.0.zip)** · **[Direct Download Gen 3 (.zip)](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases/download/v3.0.0/colab-gpu-grabber-v3.0.0.zip)**
 > 下载解压后，在 Chrome 打开 `chrome://extensions`（或 Edge 打开 `edge://extensions`）→ 开启右上角「**开发者模式**」→ 点击「**加载已解压的扩展程序**」选中解压后的文件夹即可使用！（老用户直接覆盖解压后在扩展页点一下刷新按钮 `↻` 即可无损升级至第三代）
