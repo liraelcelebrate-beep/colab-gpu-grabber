@@ -1,13 +1,13 @@
-// Colab GPU 抢卡助手 - MAIN 世界只读状态桥与硬核防误删守卫 (page-bridge.js) v2.2.0
-// 多重防误删保障（Fail-Closed 架构）：
+// GPU 抢卡助手 - 第三代 MAIN 世界状态桥、五层防误删硬锁与笔记本一键执行引擎 (page-bridge.js) v3.0.0
+// 多重防误删保障（Fail-Closed 架构）+ Gen 3 自动化能力：
 // 1) 旁路实时采集 GetUserInfo / ListAssignments / CreateAssignment / GetAssignment / /api/colab/resources；
 // 2) 直接读取 kernel.getEndpoint() / getCurrentSession() / runtime 获取真实硬件型号，杜绝未渲染完误判为 CPU；
-// 3) 自动释放前缀哨兵（unassignCurrent）：先调用 kernel.getEndpoint() + await kernel.listNotebookSessions() +
-//    net.* 多源交叉核验，遇到任何 H100/G4/A100 或未明确证实为低配卡的情况，直接硬阻断删除！
-// 4) 网络层（fetch + XHR）对 RuntimeService/DeleteAssignment 实施单次令牌与高配卡 ID 硬拦截。
+// 3) 自动释放前缀哨兵（unassignCurrent）：多源交叉核验，遇到任何 H100/G4/A100 或未证实低配卡直接硬阻断删除；
+// 4) 网络层（fetch + XHR）对 RuntimeService/DeleteAssignment 实施单次令牌与高配卡 ID 硬拦截；
+// 5) Gen 3 新增：一键自动运行笔记本（全部运行 / 首格代码 / 自动注入防闲置保活）与用户授权定时安全关卡（scheduledShutdown）。
 (() => {
   "use strict";
-  const VER = "2.2.0";
+  const VER = "3.0.0";
   if (window.__cggMainBridgeVer === VER) return;
   window.__cggMainBridgeV11 = true;
   window.__cggMainBridgeVer = VER;
@@ -541,11 +541,115 @@
     };
   }
 
+  function getNotebook() {
+    return (
+      window.colab?.global?.notebook ||
+      document.querySelector("colab-connect-button")?.notebook ||
+      null
+    );
+  }
+
+  function isCodeCell(c) {
+    if (!c) return false;
+    if (typeof c.isCode === "function") return Boolean(c.isCode());
+    if (typeof c.getType === "function") return c.getType() === "code";
+    return c.model?.type === "code" || c.getModel?.()?.type === "code";
+  }
+
+  async function execNotebookAction(mode, keepaliveCode) {
+    const nb = getNotebook();
+    const cells = (typeof nb?.getCells === "function" ? nb.getCells() : []) || [];
+    const codeCells = cells.filter(isCodeCell);
+
+    const runSingleCell = (cell) => {
+      if (!cell) return false;
+      if (typeof nb?.runCell === "function") {
+        nb.runCell(cell);
+        return true;
+      }
+      if (typeof cell.run === "function") {
+        cell.run();
+        return true;
+      }
+      const el = cell.element_ || cell.element || null;
+      const btn = el?.querySelector?.("colab-run-button");
+      if (btn) {
+        (btn.shadowRoot?.querySelector("button") || btn).click();
+        return true;
+      }
+      return false;
+    };
+
+    if (mode === "all") {
+      if (typeof nb?.runAll === "function") {
+        nb.runAll();
+        return { ok: true, mode: "all", count: codeCells.length || 1, via: "nb.runAll" };
+      }
+      const menuRunAll = document.querySelector("#runtime-run-all");
+      if (menuRunAll) {
+        menuRunAll.click();
+        return { ok: true, mode: "all", count: codeCells.length || 1, via: "menu" };
+      }
+      let ran = 0;
+      for (const c of codeCells) {
+        if (runSingleCell(c)) ran++;
+      }
+      return ran > 0 ? { ok: true, mode: "all", count: ran, via: "cells" } : { ok: false, error: "no_runnable_cells" };
+    }
+
+    if (mode === "first") {
+      if (!codeCells.length) return { ok: false, error: "no_code_cell" };
+      const ok = runSingleCell(codeCells[0]);
+      return ok ? { ok: true, mode: "first", count: 1 } : { ok: false, error: "run_first_failed" };
+    }
+
+    if (mode === "keepalive") {
+      const snippet = String(keepaliveCode || "").trim();
+      if (!snippet) return { ok: false, error: "empty_keepalive" };
+      let target = codeCells.find((c) => {
+        try {
+          const txt = typeof c.getText === "function" ? c.getText() : "";
+          return txt.includes("[CGG-AUTO-KEEPALIVE]");
+        } catch {
+          return false;
+        }
+      });
+      if (!target && nb) {
+        try {
+          if (typeof nb.insertCell === "function") {
+            target = nb.insertCell(0, { type: "code" });
+          } else if (typeof nb.addCell === "function") {
+            target = nb.addCell("code", 0);
+          }
+        } catch {}
+        if (!target) {
+          document.querySelector("#toolbar-add-code")?.click();
+          await new Promise((r) => setTimeout(r, 450));
+          const updated = (nb?.getCells?.() || []).filter(isCodeCell);
+          target = nb?.getFocusedCell?.() || updated[0] || null;
+        }
+        if (target) {
+          if (typeof target.setText === "function") {
+            target.setText(snippet);
+          } else {
+            const ed = window.monaco?.editor?.getEditors?.()?.find((e) => e.hasTextFocus?.() || e.hasWidgetFocus?.());
+            ed?.getModel?.()?.setValue?.(snippet);
+          }
+        }
+      }
+      if (!target) return { ok: false, error: "cannot_create_keepalive_cell" };
+      const ok = runSingleCell(target);
+      return ok ? { ok: true, mode: "keepalive", count: 1 } : { ok: false, error: "run_keepalive_failed" };
+    }
+
+    return { ok: false, error: "unknown_mode" };
+  }
+
   window.__cggInspectFn = inspectColabState;
   window.__cggVerifySafeDeleteFn = preflightVerifySafeDelete;
 
-  if (!window.__cggBridgeListenersV220) {
-    window.__cggBridgeListenersV220 = true;
+  if (!window.__cggBridgeListenersV300) {
+    window.__cggBridgeListenersV300 = true;
 
     document.addEventListener("cgg:inspect", () => {
       try {
@@ -619,6 +723,36 @@
             try { k.setState?.("connect"); } catch {}
           }
           out = { ok: true, kernelState: k?.getState ? String(k.getState()) : "" };
+        } else if (req.cmd === "notebookBusy") {
+          const nb = getNotebook();
+          const cells = (nb?.getCells?.() || []).filter(isCodeCell);
+          const busy = cells.some((c) => Boolean(c.isRunning?.() || c.isExecuting?.()));
+          out = { ok: true, busy, codeCells: cells.length };
+        } else if (req.cmd === "runNotebook") {
+          out = await execNotebookAction(String(req.mode || "all"), req.keepaliveCode || "");
+        } else if (req.cmd === "scheduledShutdown" && req.confirmScheduled === true) {
+          // 仅由用户显式设定的「定时自动关卡停费」到点触发：先中断运行中单元格，再签发单次令牌安全释放当前实例
+          try {
+            getNotebook()?.interruptExecution?.();
+          } catch {}
+          if (!k || typeof k.unassignCurrentVm !== "function") {
+            out = { ok: false, error: "no_kernel_api" };
+          } else {
+            let curId = "";
+            try {
+              curId = String(k.getEndpoint?.()?.managedId || "");
+            } catch {}
+            guard.mode = "off";
+            allowDeleteToken = { managedId: curId || "*", expiresAt: Date.now() + 10000 };
+            try {
+              await k.unassignCurrentVm({ skipConfirm: true });
+              try { k.disconnect?.(true); } catch {}
+              try { k.setState?.("connect"); } catch {}
+              out = { ok: true, releasedManagedId: curId };
+            } finally {
+              allowDeleteToken = null;
+            }
+          }
         }
       } catch (e) {
         out = { ok: false, error: e?.message || String(e) };

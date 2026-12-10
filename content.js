@@ -1,12 +1,12 @@
-// GPU 抢卡助手 (for Google Colab) v2.2.0 - 极速防休眠 + 硬件级防误删 + 强提醒与 24h 自动续抢引擎
-// v2.2.0 核心升级：
-// 1) 抢到卡立即将浏览器窗口强制置顶激活 + 常驻系统通知 + 三连升调提示音（面板可开关，默认开启）；
-// 2) 新增「仅限 24 小时到期自动续抢下一张」开关（跨刷新持久化追踪实例真实在线时长，满 24h 回收后自动续抢，默认开启）；
-// 3) 目标卡型扩展支持可选勾入 L4 (24G) 与 T4 (16G) 应急（默认仅勾 H100/G4/A100，勾选即纳入防误删保护）；
-// 4) 新增纯手动「🔄 检查更新」按钮（平时零后台联网，点击即查 GitHub 最新 Release 并提供一键下载横幅）。
+// GPU 抢卡助手 (for Google Colab) v3.0.0 [GEN 3 · 第三代全自动工作站]
+// v3.0.0 核心跨代升级：
+// 1) ⚡ 一键极速启动引擎：单键应用最优高配策略开抢，并在命中目标 GPU 后自动拉起笔记本任务（全部运行 / 首格部署 / 自动注入防闲置保活）；
+// 2) ⏰ 双向智能定时中心：支持「预约时刻/倒计时自动开抢」与「按运行时长/指定时刻自动安全关卡停费（含 60s 防误关预警与一键取消）」，配合 MV3 chrome.alarms 精准唤醒；
+// 3) 🎨 第三代模块化工作站 UI：全新深邃流光顶栏、实时双倒计时徽章、紧凑分区卡片与纯手动按需触发机制；
+// 4) 🛡️ 完整继承五层 Fail-Closed 硬件防误删硬锁、防 L4/T4 静默降级、Web Worker 防节流与 Screen WakeLock 防休眠。
 (() => {
   "use strict";
-  const CURRENT_VER = "2.2.0";
+  const CURRENT_VER = "3.0.0";
   if (window.top !== window) return;
   if (window.__colabGpuGrabberVer === CURRENT_VER) return;
   if (window.__cggTimerId) {
@@ -249,8 +249,8 @@
       }
       return oSend.call(this, body, ...rest);
     };
-    if (!window.__cggBridgeListenersV220) {
-      window.__cggBridgeListenersV220 = true;
+    if (!window.__cggBridgeListenersV300) {
+      window.__cggBridgeListenersV300 = true;
       document.addEventListener("cgg:set-guard", () => {
         try {
           const next = JSON.parse(document.documentElement.getAttribute("data-cgg-guard") || "{}");
@@ -357,6 +357,55 @@
               try { k.setState?.("connect"); } catch {}
             }
             out = { ok: true, kernelState: k?.getState ? String(k.getState()) : "" };
+          } else if (req.cmd === "notebookBusy") {
+            const nb = window.colab?.global?.notebook || document.querySelector("colab-connect-button")?.notebook || null;
+            const cells = (nb?.getCells?.() || []).filter((c) => (typeof c?.isCode === "function" ? c.isCode() : c?.getType?.() === "code"));
+            const busy = cells.some((c) => Boolean(c.isRunning?.() || c.isExecuting?.()));
+            out = { ok: true, busy, codeCells: cells.length };
+          } else if (req.cmd === "runNotebook") {
+            const nb = window.colab?.global?.notebook || document.querySelector("colab-connect-button")?.notebook || null;
+            const cells = (nb?.getCells?.() || []).filter((c) => (typeof c?.isCode === "function" ? c.isCode() : c?.getType?.() === "code"));
+            const runCell = (c) => {
+              if (!c) return false;
+              if (typeof nb?.runCell === "function") { nb.runCell(c); return true; }
+              if (typeof c.run === "function") { c.run(); return true; }
+              const btn = (c.element_ || c.element)?.querySelector?.("colab-run-button");
+              if (btn) { (btn.shadowRoot?.querySelector("button") || btn).click(); return true; }
+              return false;
+            };
+            const mode = String(req.mode || "all");
+            if (mode === "all") {
+              if (typeof nb?.runAll === "function") { nb.runAll(); out = { ok: true, mode: "all", count: cells.length || 1 }; }
+              else if (document.querySelector("#runtime-run-all")) { document.querySelector("#runtime-run-all").click(); out = { ok: true, mode: "all", count: cells.length || 1 }; }
+              else { let ran = 0; for (const c of cells) if (runCell(c)) ran++; out = ran ? { ok: true, mode: "all", count: ran } : { ok: false, error: "no_runnable_cells" }; }
+            } else if (mode === "first") {
+              out = cells.length && runCell(cells[0]) ? { ok: true, mode: "first", count: 1 } : { ok: false, error: "no_code_cell" };
+            } else if (mode === "keepalive") {
+              const snippet = String(req.keepaliveCode || "").trim();
+              let target = cells.find((c) => String(c.getText?.() || "").includes("[CGG-AUTO-KEEPALIVE]"));
+              if (!target && nb) {
+                try { target = nb.insertCell?.(0, { type: "code" }) || nb.addCell?.("code", 0); } catch {}
+                if (target && typeof target.setText === "function") target.setText(snippet);
+              }
+              out = target && runCell(target) ? { ok: true, mode: "keepalive", count: 1 } : { ok: false, error: "keepalive_inject_failed" };
+            }
+          } else if (req.cmd === "scheduledShutdown" && req.confirmScheduled === true) {
+            try { (window.colab?.global?.notebook)?.interruptExecution?.(); } catch {}
+            if (!k?.unassignCurrentVm) out = { ok: false, error: "no_kernel_api" };
+            else {
+              let curId = "";
+              try { curId = String(k.getEndpoint?.()?.managedId || ""); } catch {}
+              guard.mode = "off";
+              allowDeleteToken = { managedId: curId || "*", expiresAt: Date.now() + 10000 };
+              try {
+                await k.unassignCurrentVm({ skipConfirm: true });
+                try { k.disconnect?.(true); } catch {}
+                try { k.setState?.("connect"); } catch {}
+                out = { ok: true, releasedManagedId: curId };
+              } finally {
+                allowDeleteToken = null;
+              }
+            }
           }
         } catch (e) {
           out = { ok: false, error: e?.message || String(e) };
@@ -375,15 +424,26 @@
     intervalMin: 0.5,
     maxAttempts: 0,
     waitSec: 55,
-    idleWatch: true,
+    autoRunMode: "none", // "none" | "all" | "first" | "keepalive"
+    schedStartEnabled: false,
+    schedStartTime: "07:30",
+    autoStopEnabled: false,
+    autoStopMode: "duration", // "duration" | "clock"
+    autoStopHours: 3,
+    autoStopClock: "01:00",
+    idleWatch: false,
     preCheckAccount: true,
     focusOnGrab: true,
-    autoRegrab24h: true,
+    autoRegrab24h: false,
   };
 
   const STATE_DEFAULTS = {
     running: false,
     watching: false,
+    scheduledStartAt: 0,
+    autoStopAt: 0,
+    autoStopWarned: false,
+    autoRunTriggeredFor: "",
     grabbedGpu: "",
     grabbedManagedId: "",
     grabbedAt: 0,
@@ -399,7 +459,7 @@
     log: [],
   };
 
-  const KEEPALIVE_SNIPPET = `# 前台状态心跳监控（每 60 秒打印一次显卡状态，防止后台服务被判闲置回收）
+  const KEEPALIVE_SNIPPET = `# [CGG-AUTO-KEEPALIVE] 前台状态心跳监控（每 60 秒打印一次显卡状态，防止后台服务被判闲置回收）
 import subprocess, time
 while True:
     gpu = subprocess.run(
@@ -477,7 +537,7 @@ while True:
   const baseTitle = () => {
     const t = document.title;
     const i = t.indexOf(TITLE_SEP);
-    return i >= 0 && /^(⏳|💤|✅|⏸|⚠️|♻️|🎉)/.test(t) ? t.slice(i + 1) : t;
+    return i >= 0 && /^(⏳|💤|✅|⏸|⚠️|♻️|🎉|⏰|🛑)/.test(t) ? t.slice(i + 1) : t;
   };
   const setTitle = (prefix) => {
     const b = baseTitle();
@@ -487,18 +547,24 @@ while True:
   const attemptLabel = () => `${S.attempt}/${unlimited() ? "∞" : prefs.maxAttempts}`;
 
   function loadSession() {
+    // 严格禁止未授权自动恢复抢卡；仅保留用户显式设定的未来「定时预约开抢」或「定时自动关卡」时间戳
     try {
       const parsed = JSON.parse(sessionStorage.getItem(SESSION_KEY) || "{}");
-      return {
-        ...STATE_DEFAULTS,
-        ...parsed,
-        lockedTypes: Array.isArray(parsed.lockedTypes) ? parsed.lockedTypes : [],
-        stats: parsed.stats && typeof parsed.stats === "object" ? parsed.stats : {},
-        log: Array.isArray(parsed.log) ? parsed.log : [],
-      };
-    } catch {
-      return { ...STATE_DEFAULTS };
-    }
+      const now = Date.now();
+      const keepStart = Number(parsed.scheduledStartAt || 0) > now ? Number(parsed.scheduledStartAt) : 0;
+      const keepStop = Number(parsed.autoStopAt || 0) > now ? Number(parsed.autoStopAt) : 0;
+      if (keepStart || keepStop) {
+        return {
+          ...STATE_DEFAULTS,
+          scheduledStartAt: keepStart,
+          autoStopAt: keepStop,
+          autoStopWarned: Boolean(parsed.autoStopWarned && keepStop - now <= 60000),
+          log: Array.isArray(parsed.log) ? parsed.log.slice(0, 30) : [],
+        };
+      }
+      sessionStorage.removeItem(SESSION_KEY);
+    } catch {}
+    return { ...STATE_DEFAULTS };
   }
 
   function saveSession() {
@@ -535,7 +601,7 @@ while True:
     S.log = S.log.slice(0, 80);
     saveSession();
     render();
-    console.log("[Colab抢卡助手 v2.0]", msg);
+    console.log("[GPU抢卡助手 Gen3 v3.0]", msg);
   }
 
   function sendExtMsg(payload) {
@@ -565,8 +631,8 @@ while True:
     } catch {}
   }
 
-  function notify(title, message, sticky = false, beepFreq = 0, showFocusBtn = false) {
-    sendExtMsg({ type: "notify", title, message, sticky, showFocusBtn });
+  function notify(title, message, sticky = false, beepFreq = 0, showFocusBtn = false, cancelStopBtn = false) {
+    sendExtMsg({ type: "notify", title, message, sticky, showFocusBtn, cancelStopBtn });
     if (!IS_EXT && typeof Notification !== "undefined" && Notification.permission === "granted") {
       try {
         const n = new Notification(title, { body: message, requireInteraction: Boolean(sticky) });
@@ -1502,21 +1568,31 @@ while True:
     setGuard("off");
     S.running = false;
     S.watching = false;
+    S.scheduledStartAt = 0;
     S.nextAt = 0;
+    sendExtMsg({ type: "clearAlarms", kind: "start" });
     saveSession();
-    setTabProtection(false);
+    setTabProtection(Boolean(S.autoStopAt > Date.now()));
     setTitle("⏸暂停");
     addLog(`⏸ 已暂停：${reason}`);
-    notify("Colab 抢卡已暂停", reason, sticky, 440);
+    notify("GPU 抢卡已暂停", reason, sticky, 440);
   }
 
-  function stopAll(reason = "已手动停止") {
+  function stopAll(reason = "已手动停止", clearAutoStop = false) {
     setGuard("off");
     S.running = false;
     S.watching = false;
+    S.scheduledStartAt = 0;
     S.nextAt = 0;
+    sendExtMsg({ type: "clearAlarms", kind: "start" });
+    if (clearAutoStop) {
+      S.autoStopAt = 0;
+      S.autoStopWarned = false;
+      sendExtMsg({ type: "clearAlarms", kind: "stop" });
+      sendExtMsg({ type: "clearAlarms", kind: "stop_warn" });
+    }
     saveSession();
-    setTabProtection(false);
+    setTabProtection(Boolean(S.autoStopAt > Date.now()));
     document.title = baseTitle();
     addLog(`⏹ ${reason}`);
   }
@@ -1549,25 +1625,182 @@ while True:
     }
   }
 
+  // ---------------- Gen 3: 双向智能定时系统 & 一键启动自动执行引擎 ----------------
+  function resolveClockTargetMs(hhmm) {
+    const m = String(hhmm || "07:30").trim().match(/^(\d{1,2}):(\d{2})$/);
+    const hh = m ? Math.min(23, Math.max(0, Number(m[1]))) : 7;
+    const mm = m ? Math.min(59, Math.max(0, Number(m[2]))) : 30;
+    const now = new Date();
+    const target = new Date(now.getFullYear(), now.getMonth(), now.getDate(), hh, mm, 0, 0);
+    let tomorrow = false;
+    if (target.getTime() <= Date.now() + 3000) {
+      target.setDate(target.getDate() + 1);
+      tomorrow = true;
+    }
+    const pad = (n) => String(n).padStart(2, "0");
+    return {
+      ms: target.getTime(),
+      label: `${tomorrow ? "次日" : "今日"} ${pad(hh)}:${pad(mm)}`,
+      hhmm: `${pad(hh)}:${pad(mm)}`,
+    };
+  }
+
+  function formatCountdown(ms) {
+    const sec = Math.max(0, Math.ceil(ms / 1000));
+    const h = Math.floor(sec / 3600);
+    const m = Math.floor((sec % 3600) / 60);
+    const s = sec % 60;
+    const pad = (n) => String(n).padStart(2, "0");
+    if (h > 0) return `${pad(h)}:${pad(m)}:${pad(s)}`;
+    return `${pad(m)}:${pad(s)}`;
+  }
+
+  function armAutoStopFromPrefs(reasonPrefix = "定时关卡") {
+    if (!prefs.autoStopEnabled) {
+      cancelAutoStop(false);
+      return;
+    }
+    let targetMs = 0;
+    let desc = "";
+    if (prefs.autoStopMode === "clock") {
+      const r = resolveClockTargetMs(prefs.autoStopClock);
+      targetMs = r.ms;
+      desc = r.label;
+    } else {
+      const hrs = Math.min(23.5, Math.max(0.1, Number(prefs.autoStopHours) || 3));
+      targetMs = Date.now() + Math.round(hrs * 3600000);
+      desc = `${hrs} 小时后 (${new Date(targetMs).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })})`;
+    }
+    S.autoStopAt = targetMs;
+    S.autoStopWarned = false;
+    saveSession();
+    setTabProtection(true);
+    sendExtMsg({ type: "setAlarm", kind: "stop", when: targetMs });
+    if (targetMs - 60000 > Date.now()) {
+      sendExtMsg({ type: "setAlarm", kind: "stop_warn", when: targetMs - 60000 });
+    }
+    addLog(`🛑 [${reasonPrefix}] 已排期自动关卡停费：${desc}`);
+  }
+
+  function cancelAutoStop(logIt = true) {
+    const had = S.autoStopAt > 0;
+    S.autoStopAt = 0;
+    S.autoStopWarned = false;
+    sendExtMsg({ type: "clearAlarms", kind: "stop" });
+    sendExtMsg({ type: "clearAlarms", kind: "stop_warn" });
+    saveSession();
+    const warnBox = document.getElementById("cgg-stop-warn-box");
+    if (warnBox) warnBox.style.display = "none";
+    if (had && logIt) {
+      addLog("🛑 已取消当前定时自动关卡计划（实例继续保留运行）");
+    }
+    render();
+  }
+
+  let shuttingDownBusy = false;
+  async function executeScheduledShutdown() {
+    if (shuttingDownBusy) return;
+    shuttingDownBusy = true;
+    try {
+      const targetAt = S.autoStopAt;
+      S.autoStopAt = 0;
+      S.autoStopWarned = false;
+      S.running = false;
+      S.watching = false;
+      S.scheduledStartAt = 0;
+      sendExtMsg({ type: "clearAlarms" });
+      saveSession();
+      const warnBox = document.getElementById("cgg-stop-warn-box");
+      if (warnBox) warnBox.style.display = "none";
+
+      if (connState() !== "connected" && connState() !== "connecting") {
+        addLog("🛑 [定时关卡] 到达设定时间，当前无连接中的运行时，已完成停机核验");
+        setTabProtection(false);
+        return;
+      }
+
+      addLog("🛑 [定时关卡] 到达设定时间，正在安全中断任务并释放 GPU 实例以停止计费…");
+      const res = await bridgeAction("scheduledShutdown", { confirmScheduled: true }, 12000);
+      if (res?.ok) {
+        S.grabbedGpu = "";
+        S.grabbedManagedId = "";
+        S.weConnected = false;
+        saveSession();
+        setTabProtection(false);
+        setTitle("🛑定时已关卡");
+        addLog(`✅ [定时关卡] 已安全断开并销毁实例 (${res.releasedManagedId || "当前会话"})，计费已清零！`);
+        notify(
+          "🛑 已按定时计划自动关卡停费",
+          `到达预设关卡时间 (${new Date(targetAt || Date.now()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })})，GPU 实例已安全释放，不再消耗计算单元。`,
+          true,
+          [523, 392]
+        );
+      } else {
+        addLog(`⚠️ [定时关卡] 自动释放返回异常 (${res?.error || "未知"})，请手动检查「断开连接并删除运行时」`);
+        notify("⚠️ 定时关卡需手动确认", "自动释放接口未返回成功，请检查 Colab 页面会话状态。", true, 440);
+      }
+    } finally {
+      shuttingDownBusy = false;
+      render();
+    }
+  }
+
+  async function triggerAutoRunNotebook(mode, sourceLabel = "抢到自动执行") {
+    const m = String(mode || "none");
+    if (m === "none") return;
+    const modeNames = {
+      all: "全部运行 (Run All Cells)",
+      first: "运行第 1 个代码单元格",
+      keepalive: "自动注入并运行防闲置保活单元格",
+    };
+    addLog(`🚀 [${sourceLabel}] 正在等待内核就绪并触发「${modeNames[m] || m}」…`);
+    await sleep(2400);
+    const b = blocker();
+    if (b && b.kind === "benign_notice") {
+      dismissSafe(b.el);
+      await sleep(350);
+    }
+    const res = await bridgeAction("runNotebook", { mode: m, keepaliveCode: KEEPALIVE_SNIPPET }, 9000);
+    if (res?.ok) {
+      addLog(`✅ [${sourceLabel}] 已成功启动「${modeNames[m] || m}」！`);
+    } else {
+      addLog(`⚠️ [${sourceLabel}] 触发未成功 (${res?.error || "未找到可执行代码格"})，可手动点击单元格运行`);
+    }
+  }
+
   function onGrabSuccess(gpu) {
     setGuard("off");
     S.running = false;
+    S.scheduledStartAt = 0;
     S.nextAt = 0;
     S.grabbedGpu = gpu;
     S.grabbedManagedId = "";
     S.grabbedAt = Date.now();
     S.idleReminded = false;
     S.watching = Boolean(prefs.idleWatch || prefs.autoRegrab24h);
-    syncVmBirthTime();
+    const curId = syncVmBirthTime();
     saveSession();
     setTabProtection(true);
 
-    const focusWin = prefs.focusOnGrab !== false;
+    const focusWin = Boolean(prefs.focusOnGrab);
     setTitle(`🎉✅${gpu}`);
     addLog(`🎉 第 ${S.attempt} 次尝试成功抢到 ${gpu}！（已连接并开始计费${focusWin ? " · 已触发窗口置顶提醒" : ""}）`);
+
+    if (prefs.autoStopEnabled) {
+      armAutoStopFromPrefs("抢到卡自动排期");
+    }
+
+    const autoMode = prefs.autoRunMode || "none";
+    const autoNote =
+      autoMode !== "none"
+        ? "正在为您自动启动笔记本代码任务！"
+        : prefs.autoRegrab24h
+          ? "已开启 24h 到期自动续抢。"
+          : "可在面板一键启动笔记本任务或复制保活代码。";
+
     notify(
       `🎉 已抢到 ${gpu}！点击立即使用`,
-      `Colab ${gpu} 运行时已就绪。${prefs.autoRegrab24h ? "已开启 24h 到期自动续抢。" : "若跑后台服务可点面板复制防闲置代码。"}`,
+      `Colab ${gpu} 运行时已就绪。${autoNote}`,
       true,
       [587, 784, 1047],
       true
@@ -1575,6 +1808,15 @@ while True:
     sendExtMsg({ type: "grabbed", gpu, focusWindow: focusWin });
     if (focusWin && !IS_EXT) {
       try { window.focus(); } catch {}
+    }
+
+    if (autoMode !== "none") {
+      const runKey = `${curId || gpu}_${S.grabbedAt}`;
+      if (S.autoRunTriggeredFor !== runKey) {
+        S.autoRunTriggeredFor = runKey;
+        saveSession();
+        triggerAutoRunNotebook(autoMode, "抢到卡自动启动").catch(() => {});
+      }
     }
   }
 
@@ -2136,16 +2378,28 @@ while True:
     const br = inspectBridge();
     backendReachable().then((ok) => addLog(`${ok ? "✅" : "❌"} Colab 后端连通性：${ok ? "正常" : NET_DOWN_MSG}`));
     const delBlk = br?.net?.deleteBlockedCount || 0;
+    const autoRunNames = { none: "仅连接待命", all: "自动全部运行", first: "自动运行首格", keepalive: "自动注入保活" };
+    const schedInfo =
+      S.scheduledStartAt > Date.now()
+        ? `预约开抢(${formatCountdown(S.scheduledStartAt - Date.now())})`
+        : "未预约";
+    const stopInfo =
+      S.autoStopAt > Date.now()
+        ? `定时关卡(${formatCountdown(S.autoStopAt - Date.now())})`
+        : prefs.autoStopEnabled
+          ? "抢到后生效"
+          : "关闭";
     const lines = [
       `${menu ? "✅" : "❌"} 顶部「代码执行程序 / Runtime」菜单`,
       `${btn ? "✅" : "❌"} 右上角连接按钮（状态：${st}）`,
       `${st !== "connected" || gpu ? "✅" : "❌"} 当前连接型号：${gpu || (st === "connected" ? "未识别" : "未连接")}`,
-      `${br ? "✅" : "⚠️"} MAIN 双重硬锁守卫：已就绪（拦降级 ${br?.net?.blockedCount || 0} 次 ｜ 拦误删 ${delBlk} 次）`,
-      `⚡ 防休眠/防节流引擎：计时=${timerMode === "worker" ? "Worker独立线程" : "标准"} ｜ 屏幕防休眠=${wakeSentinel ? "已锁定" : "前台激活后锁定"}`,
-      `🔔 抢到强提醒=${prefs.focusOnGrab !== false ? "弹窗置顶+通知+响铃" : "仅通知"} ｜ 24h到期自动续抢=${prefs.autoRegrab24h !== false ? "已开启" : "关闭"}`,
+      `${br ? "✅" : "⚠️"} MAIN 五层硬锁守卫：已就绪（拦降级 ${br?.net?.blockedCount || 0} 次 ｜ 拦误删 ${delBlk} 次）`,
+      `🚀 Gen3 一键执行=${autoRunNames[prefs.autoRunMode || "none"]} ｜ ⏰ ${schedInfo} ｜ 🛑 ${stopInfo}`,
+      `⚡ 防节流引擎：计时=${timerMode === "worker" ? "Worker独立线程" : "标准"} ｜ 防休眠=${wakeSentinel ? "已锁定" : "激活后锁定"}`,
+      `🔔 抢到强提醒=${prefs.focusOnGrab ? "弹窗置顶+响铃" : "标准通知"} ｜ 24h续抢=${prefs.autoRegrab24h ? "已开启" : "关闭"}`,
       `${b ? "⚠️" : "✅"} 弹窗检测：${b ? b.kind + " - " + b.text.slice(0, 40) : "无异常弹窗"}`,
     ];
-    addLog(`🔍 自检结果 (v${CURRENT_VER})：\n` + lines.join("\n"));
+    addLog(`🔍 自检结果 (Gen 3 · v${CURRENT_VER})：\n` + lines.join("\n"));
   }
 
   function compareSemver(a, b) {
@@ -2197,9 +2451,96 @@ while True:
     }
   }
 
+  async function startGrabNow(opts = {}) {
+    if (S.running || loopBusy) return;
+    const rotation = opts.keepPrefs ? prefs.rotation : readPrefsFromUi();
+    if (!rotation.length) {
+      alert("请至少勾选一种目标 GPU 卡型（H100 / G4 / A100 / L4 / T4）。");
+      return;
+    }
+    if (!IS_EXT && typeof Notification !== "undefined" && Notification.permission === "default") {
+      Notification.requestPermission().catch(() => {});
+    }
+    S.scheduledStartAt = 0;
+    sendExtMsg({ type: "clearAlarms", kind: "start" });
+    S.running = true;
+    S.watching = false;
+    S.round = 0;
+    S.attempt = 0;
+    S.nextAt = 0;
+    S.weConnected = false;
+    S.preChecked = false;
+    S.lockedTypes = [];
+    S.stats = {};
+    saveSession();
+    setTabProtection(true);
+    const prefix = opts.express ? "⚡ [一键极速启动]" : opts.fromSchedule ? "⏰ [定时到点开抢]" : "🚀 启动";
+    const autoMap = { none: "仅连接", all: "抢到自动全部运行", first: "抢到运行首格", keepalive: "抢到自动保活" };
+    addLog(
+      `${prefix} Gen3 v${CURRENT_VER}：${rotation.join(" → ")}（A100:${prefs.a100Shape}，间隔 ${prefs.intervalMin}m，${
+        autoMap[prefs.autoRunMode || "none"]
+      }${prefs.autoStopEnabled ? "，含定时关卡" : ""}）`
+    );
+    loopBusy = true;
+    try {
+      await runGrabRound();
+    } finally {
+      loopBusy = false;
+    }
+  }
+
+  async function schedulerTick() {
+    const now = Date.now();
+
+    // 1) 预约定时开抢倒计时检查
+    if (!S.running && S.scheduledStartAt > 0) {
+      const rem = S.scheduledStartAt - now;
+      if (rem <= 0) {
+        S.scheduledStartAt = 0;
+        saveSession();
+        await startGrabNow({ fromSchedule: true, keepPrefs: true });
+        return;
+      }
+      setTitle(`⏰${formatCountdown(rem)}后开抢`);
+    }
+
+    // 2) 定时自动关卡停费倒计时与 60s 预警检查
+    if (S.autoStopAt > 0) {
+      const remStop = S.autoStopAt - now;
+      const warnBox = document.getElementById("cgg-stop-warn-box");
+      if (remStop <= 0) {
+        await executeScheduledShutdown();
+        return;
+      }
+      if (remStop <= 60000) {
+        if (warnBox) {
+          warnBox.style.display = "flex";
+          const span = warnBox.querySelector("#cgg-stop-warn-txt");
+          if (span) span.textContent = `⚠️ ${Math.ceil(remStop / 1000)} 秒后将定时释放 GPU 停费！`;
+        }
+        if (!S.autoStopWarned) {
+          S.autoStopWarned = true;
+          saveSession();
+          addLog("⚠️ [定时关卡预警] 距离自动断开并释放 GPU 仅剩 60 秒！如需继续使用请立即点击面板「取消关卡」");
+          notify(
+            "⚠️ 60 秒后将自动关卡停费！",
+            "定时关卡时间即将到达。若仍在跑任务，请点击下方按钮或回面板取消本次关卡。",
+            true,
+            [660, 440, 660],
+            false,
+            true
+          );
+        }
+      } else if (warnBox) {
+        warnBox.style.display = "none";
+      }
+    }
+  }
+
   tickHandler = async () => {
     render();
     watchTick();
+    await schedulerTick();
     await cooldownTick();
     if (S.running && !loopBusy && S.nextAt > 0 && Date.now() >= S.nextAt) {
       loopBusy = true;
@@ -2214,88 +2555,149 @@ while True:
     window.__cggTimerId = setInterval(tickHandler, 1000);
   }
 
-  // ---------------- 中文悬浮窗 UI (v2.2.0) ----------------
+  // ---------------- 第三代 (Gen 3 · v3.0.0) 模块化工作站悬浮面板 UI ----------------
   const root = document.createElement("div");
   root.id = "cgg-root";
   root.dataset.ver = CURRENT_VER;
+  root.dataset.gen = "3";
   root.style.cssText =
-    "position:fixed;left:18px;bottom:18px;z-index:2147483647;width:334px;background:#ffffff;color:#1f2328;" +
-    "border:1px solid #d0d7de;border-radius:12px;box-shadow:0 8px 24px rgba(0,0,0,.16);" +
-    "font:12.5px/1.45 system-ui,-apple-system,'Microsoft YaHei',sans-serif;user-select:none;";
+    "position:fixed;left:18px;bottom:18px;z-index:2147483647;width:350px;background:#ffffff;color:#1e293b;" +
+    "border:1px solid #cbd5e1;border-radius:14px;box-shadow:0 12px 32px rgba(15,23,42,.22);" +
+    "font:12px/1.45 system-ui,-apple-system,'Microsoft YaHei',sans-serif;user-select:none;overflow:hidden;";
   root.innerHTML = `
-    <div id="cgg-hdr" style="display:flex;justify-content:space-between;align-items:center;padding:9px 12px;background:#f6f8fa;border-bottom:1px solid #eaeef2;border-radius:12px 12px 0 0;cursor:move;">
-      <strong style="font-size:13px;">⚡ Colab GPU 抢卡助手 <span style="font-weight:400;font-size:11px;color:#0969da;">v${CURRENT_VER}</span></strong>
-      <div>
-        <span id="cgg-min" title="折叠 / 展开" style="cursor:pointer;padding:2px 6px;color:#57606a;font-weight:bold;">—</span>
+    <div id="cgg-hdr" style="display:flex;justify-content:space-between;align-items:center;padding:10px 13px;background:linear-gradient(135deg,#0f172a 0%,#1e3a8a 58%,#2563eb 100%);color:#ffffff;cursor:move;">
+      <div style="display:flex;align-items:center;gap:7px;">
+        <strong style="font-size:13.5px;letter-spacing:.2px;">⚡ GPU 抢卡助手</strong>
+        <span style="padding:1.5px 7px;border-radius:999px;background:rgba(56,189,248,.22);border:1px solid rgba(125,211,252,.55);color:#e0f2fe;font-size:10.5px;font-weight:700;letter-spacing:.4px;">GEN 3 · v${CURRENT_VER}</span>
       </div>
+      <span id="cgg-min" title="折叠 / 展开" style="cursor:pointer;padding:2px 7px;border-radius:6px;background:rgba(255,255,255,.12);color:#f8fafc;font-weight:700;">—</span>
     </div>
-    <div id="cgg-body" style="padding:10px 12px;">
-      <div id="cgg-upd-box" style="display:none;margin-bottom:8px;padding:7px 9px;background:#dafbe1;border:1px solid #82e596;border-radius:7px;font-size:11.5px;color:#116329;"></div>
-      <div style="margin-bottom:5px;font-weight:600;color:#24292f;">目标卡型（同轮顺位连试 · 勾选即防误删）</div>
-      <div style="display:flex;flex-wrap:wrap;gap:6px 11px;margin-bottom:7px;">
-        <label style="cursor:pointer;"><input type="checkbox" data-t="H100"> H100</label>
-        <label style="cursor:pointer;"><input type="checkbox" data-t="G4"> G4 (96G)</label>
-        <label style="cursor:pointer;"><input type="checkbox" data-t="A100"> A100</label>
-        <label style="cursor:pointer;color:#57606a;" title="应急可选 24G 显存卡"><input type="checkbox" data-t="L4"> L4 (24G)</label>
-        <label style="cursor:pointer;color:#57606a;" title="应急可选 16G 显存卡"><input type="checkbox" data-t="T4"> T4 (16G)</label>
+    <div id="cgg-body" style="padding:10px 12px;background:#ffffff;">
+      <div id="cgg-upd-box" style="display:none;margin-bottom:8px;padding:7px 9px;background:#dafbe1;border:1px solid #82e596;border-radius:8px;font-size:11.5px;color:#116329;"></div>
+      <div id="cgg-stop-warn-box" style="display:none;justify-content:space-between;align-items:center;gap:6px;margin-bottom:8px;padding:7px 9px;background:#fef2f2;border:1px solid #f87171;border-radius:8px;font-size:11.5px;color:#991b1b;font-weight:600;">
+        <span id="cgg-stop-warn-txt">⚠️ 即将定时释放 GPU 停费！</span>
+        <button id="cgg-cancel-stop-btn" style="padding:3px 8px;border:0;border-radius:5px;background:#dc2626;color:#fff;font-size:11px;font-weight:600;cursor:pointer;white-space:nowrap;">取消关卡</button>
       </div>
-      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:7px;font-size:12px;">
-        <span style="color:#444;">A100 内存策略</span>
-        <select id="cgg-a100-shape" style="padding:2px 6px;border:1px solid #d0d7de;border-radius:4px;background:#fff;font-size:12px;">
-          <option value="both">标准 + 高RAM 双试 (推荐)</option>
-          <option value="s">仅标准 RAM (~9.6 CU/h)</option>
-          <option value="hm">仅高 RAM (~13.1 CU/h)</option>
-        </select>
+
+      <!-- 一键极速启动主控区 -->
+      <button id="cgg-oneclick" title="自动套用 0.4分极速高配策略开抢，并在抢到卡后立即自动运行笔记本代码任务" style="width:100%;margin-bottom:6px;padding:8px 10px;border:0;border-radius:8px;background:linear-gradient(90deg,#2563eb 0%,#4f46e5 52%,#7c3aed 100%);color:#ffffff;font-size:12.5px;font-weight:700;cursor:pointer;box-shadow:0 3px 10px rgba(79,70,229,.28);display:flex;justify-content:center;align-items:center;gap:6px;">
+        <span>⚡ 一键极速启动</span>
+        <span style="font-size:10.5px;font-weight:500;opacity:.92;">(极速抢卡 + 抢到自动运行)</span>
+      </button>
+      <div style="display:flex;gap:7px;margin-bottom:8px;">
+        <button id="cgg-start" style="flex:1.25;padding:6px 0;border:0;border-radius:7px;background:#0f172a;color:#fff;font-weight:600;font-size:12px;cursor:pointer;">▶️ 开始抢卡</button>
+        <button id="cgg-stop" style="flex:1;padding:6px 0;border:1px solid #cbd5e1;border-radius:7px;background:#f8fafc;color:#334155;font-weight:600;font-size:12px;cursor:pointer;">⏹ 停止</button>
       </div>
-      <div style="display:flex;gap:10px;margin-bottom:7px;">
-        <label style="flex:1;display:flex;justify-content:space-between;align-items:center;">
-          <span>轮次间隔(分≥0.4)</span>
-          <input id="cgg-int" type="number" min="0.4" max="60" step="0.1" style="width:46px;padding:2px 4px;border:1px solid #d0d7de;border-radius:4px;">
+
+      <!-- 模块 1：目标卡型与轮询策略 -->
+      <div style="padding:7px 9px;margin-bottom:7px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px;">
+          <span style="font-weight:700;color:#0f172a;font-size:11.5px;">🎯 目标卡型（顺位连试 · 勾选即防误删）</span>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:5px 10px;margin-bottom:6px;">
+          <label style="cursor:pointer;font-weight:600;"><input type="checkbox" data-t="H100"> H100</label>
+          <label style="cursor:pointer;font-weight:600;"><input type="checkbox" data-t="G4"> G4 (96G)</label>
+          <label style="cursor:pointer;font-weight:600;"><input type="checkbox" data-t="A100"> A100</label>
+          <label style="cursor:pointer;color:#64748b;" title="应急可选 24G 显存卡"><input type="checkbox" data-t="L4"> L4 (24G)</label>
+          <label style="cursor:pointer;color:#64748b;" title="应急可选 16G 显存卡"><input type="checkbox" data-t="T4"> T4 (16G)</label>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:5px;font-size:11.5px;">
+          <span style="color:#475569;">A100 内存池</span>
+          <select id="cgg-a100-shape" style="padding:2px 6px;border:1px solid #cbd5e1;border-radius:5px;background:#fff;font-size:11.5px;">
+            <option value="both">标准 + 高RAM 双试 (推荐)</option>
+            <option value="s">仅标准 RAM (~9.6 CU/h)</option>
+            <option value="hm">仅高 RAM (~13.1 CU/h)</option>
+          </select>
+        </div>
+        <div style="display:flex;gap:8px;font-size:11.5px;">
+          <label style="flex:1;display:flex;justify-content:space-between;align-items:center;color:#475569;">
+            <span>间隔(分≥0.4)</span>
+            <input id="cgg-int" type="number" min="0.4" max="60" step="0.1" style="width:44px;padding:1.5px 4px;border:1px solid #cbd5e1;border-radius:5px;background:#fff;">
+          </label>
+          <label style="flex:1;display:flex;justify-content:space-between;align-items:center;color:#475569;">
+            <span>次数(0=∞)</span>
+            <input id="cgg-max" type="number" min="0" max="999" style="width:44px;padding:1.5px 4px;border:1px solid #cbd5e1;border-radius:5px;background:#fff;">
+          </label>
+        </div>
+      </div>
+
+      <!-- 模块 2：一键启动笔记本动作 -->
+      <div style="padding:7px 9px;margin-bottom:7px;background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;">
+        <div style="font-weight:700;color:#1e3a8a;font-size:11.5px;margin-bottom:4px;">🚀 抢到卡后自动执行（一键启动工作流）</div>
+        <div style="display:flex;gap:5px;align-items:center;">
+          <select id="cgg-autorun" style="flex:1;padding:3px 6px;border:1px solid #93c5fd;border-radius:5px;background:#fff;font-size:11.5px;color:#0f172a;">
+            <option value="none">仅连接待命（不自动跑代码）</option>
+            <option value="all">🚀 自动「全部运行 (Run All)」</option>
+            <option value="first">▶️ 自动运行「第 1 个代码格」</option>
+            <option value="keepalive">🛡️ 自动注入并运行「防闲置保活格」</option>
+          </select>
+          <button id="cgg-run-now" title="对当前已连接的笔记本立即执行所选动作" style="padding:3.5px 8px;border:1px solid #60a5fa;border-radius:5px;background:#ffffff;color:#1d4ed8;font-size:11px;font-weight:600;cursor:pointer;white-space:nowrap;">▶️ 立即执行</button>
+        </div>
+      </div>
+
+      <!-- 模块 3：双向智能定时中心 -->
+      <div style="padding:7px 9px;margin-bottom:7px;background:#faf5ff;border:1px solid #e9d5ff;border-radius:8px;">
+        <div style="font-weight:700;color:#581c87;font-size:11.5px;margin-bottom:5px;">⏰ 双向智能定时（预约开抢 · 自动关卡停费）</div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;margin-bottom:5px;font-size:11.5px;">
+          <label style="display:flex;align-items:center;gap:4px;cursor:pointer;color:#3b0764;font-weight:600;white-space:nowrap;">
+            <input id="cgg-sched-en" type="checkbox">
+            <span>预约开抢</span>
+          </label>
+          <input id="cgg-sched-time" type="time" value="07:30" style="padding:1px 4px;border:1px solid #d8b4fe;border-radius:5px;background:#fff;font-size:11.5px;">
+          <div style="display:flex;gap:3px;">
+            <button type="button" data-delay="30" class="cgg-qdelay" style="padding:1.5px 5px;border:1px solid #d8b4fe;border-radius:4px;background:#fff;color:#6b21a8;font-size:10.5px;cursor:pointer;">+30m</button>
+            <button type="button" data-delay="60" class="cgg-qdelay" style="padding:1.5px 5px;border:1px solid #d8b4fe;border-radius:4px;background:#fff;color:#6b21a8;font-size:10.5px;cursor:pointer;">+1h</button>
+          </div>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:4px;font-size:11.5px;">
+          <label style="display:flex;align-items:center;gap:4px;cursor:pointer;color:#3b0764;font-weight:600;white-space:nowrap;">
+            <input id="cgg-autostop-en" type="checkbox">
+            <span>定时关卡</span>
+          </label>
+          <select id="cgg-autostop-mode" style="padding:1.5px 4px;border:1px solid #d8b4fe;border-radius:5px;background:#fff;font-size:11px;">
+            <option value="duration">满时长(小时)</option>
+            <option value="clock">指定时刻</option>
+          </select>
+          <input id="cgg-autostop-hours" type="number" min="0.2" max="23.5" step="0.5" value="3" style="width:48px;padding:1.5px 4px;border:1px solid #d8b4fe;border-radius:5px;background:#fff;font-size:11.5px;">
+          <input id="cgg-autostop-clock" type="time" value="01:00" style="display:none;padding:1px 4px;border:1px solid #d8b4fe;border-radius:5px;background:#fff;font-size:11.5px;">
+        </div>
+      </div>
+
+      <!-- 模块 4：提醒与安全守护开关 (2x2 紧凑矩阵) -->
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:4px 8px;margin-bottom:7px;font-size:11.5px;color:#334155;">
+        <label style="display:flex;align-items:center;gap:4px;cursor:pointer;" title="命中目标卡瞬间将窗口拉到屏幕最前并响铃">
+          <input id="cgg-focus-alert" type="checkbox">
+          <span>🔔 抢到弹窗置顶</span>
         </label>
-        <label style="flex:1;display:flex;justify-content:space-between;align-items:center;">
-          <span>最多次数(0=∞)</span>
-          <input id="cgg-max" type="number" min="0" max="999" style="width:46px;padding:2px 4px;border:1px solid #d0d7de;border-radius:4px;">
+        <label style="display:flex;align-items:center;gap:4px;cursor:pointer;" title="仅在满 24h 被官方回收后自动续抢下一张">
+          <input id="cgg-regrab-24h" type="checkbox">
+          <span>♻️ 24h到期续抢</span>
+        </label>
+        <label style="display:flex;align-items:center;gap:4px;cursor:pointer;" title="开抢前静默检测同账号是否已有其它活跃卡">
+          <input id="cgg-precheck" type="checkbox">
+          <span>🔎 开抢前查占卡</span>
+        </label>
+        <label style="display:flex;align-items:center;gap:4px;cursor:pointer;" title="连接满 20 分钟无代码运行时发出防闲置提醒">
+          <input id="cgg-watch" type="checkbox">
+          <span>🛡️ 防闲置看护</span>
         </label>
       </div>
-      <label style="display:flex;align-items:center;gap:6px;margin-bottom:4px;cursor:pointer;color:#1f2328;font-weight:500;">
-        <input id="cgg-focus-alert" type="checkbox">
-        <span>🔔 抓到卡立即将窗口弹窗置顶 + 通知响铃</span>
-      </label>
-      <label style="display:flex;align-items:center;gap:6px;margin-bottom:4px;cursor:pointer;color:#1f2328;font-weight:500;">
-        <input id="cgg-regrab-24h" type="checkbox">
-        <span>♻️ 仅限 24 小时到期后自动续抢下一张</span>
-      </label>
-      <label style="display:flex;align-items:center;gap:6px;margin-bottom:4px;cursor:pointer;color:#444;">
-        <input id="cgg-precheck" type="checkbox">
-        <span>开抢前自动检测号内是否已有卡</span>
-      </label>
-      <label style="display:flex;align-items:center;gap:6px;margin-bottom:8px;cursor:pointer;color:#444;">
-        <input id="cgg-watch" type="checkbox">
-        <span>抢到后开启防闲置看护与计时提醒</span>
-      </label>
-      <div style="display:flex;gap:8px;margin-bottom:7px;">
-        <button id="cgg-start" style="flex:1;padding:7px 0;border:0;border-radius:6px;background:#1a73e8;color:#fff;font-weight:600;cursor:pointer;">开始抢卡</button>
-        <button id="cgg-stop" style="flex:1;padding:7px 0;border:1px solid #d0d7de;border-radius:6px;background:#f6f8fa;color:#24292f;cursor:pointer;">停止</button>
+
+      <!-- 工具快捷栏 -->
+      <div style="display:flex;gap:4px;margin-bottom:7px;">
+        <button id="cgg-acct" title="检查本账号是否已占有 GPU" style="flex:1.5;padding:4.5px 0;border:1px dashed #94a3b8;border-radius:6px;background:#fff;color:#1d4ed8;font-size:11px;cursor:pointer;">🔎 查号内卡</button>
+        <button id="cgg-copy" title="复制前台防闲置心跳 Python 代码" style="flex:1.5;padding:4.5px 0;border:1px dashed #94a3b8;border-radius:6px;background:#fff;color:#0284c7;font-size:11px;cursor:pointer;">📋 保活代码</button>
+        <button id="cgg-check" title="运行第三代全项环境自检" style="flex:1.1;padding:4.5px 0;border:1px dashed #94a3b8;border-radius:6px;background:#fff;color:#475569;font-size:11px;cursor:pointer;">🔍 自检</button>
+        <button id="cgg-update" title="手动查询 GitHub 最新 Release（平时零联网）" style="flex:1.5;padding:4.5px 0;border:1px dashed #22c55e;border-radius:6px;background:#fff;color:#15803d;font-size:11px;cursor:pointer;">🔄 检查更新</button>
       </div>
-      <div style="display:flex;gap:4px;margin-bottom:8px;">
-        <button id="cgg-acct" title="检查本账号是否已占有 GPU" style="flex:1.7;padding:5px 0;border:1px dashed #8c959f;border-radius:6px;background:#fff;color:#1a73e8;font-size:11px;cursor:pointer;">
-          🔎 查号内卡
-        </button>
-        <button id="cgg-copy" title="复制前台防闲置心跳 Python 代码" style="flex:1.9;padding:5px 0;border:1px dashed #8c959f;border-radius:6px;background:#fff;color:#0969da;font-size:11px;cursor:pointer;">
-          📋 防闲置代码
-        </button>
-        <button id="cgg-check" title="检查插件能否识别当前 Colab 页面" style="flex:1.2;padding:5px 0;border:1px dashed #8c959f;border-radius:6px;background:#fff;color:#57606a;font-size:11px;cursor:pointer;">
-          🔍 自检
-        </button>
-        <button id="cgg-update" title="手动检查 GitHub 是否有新版本可下载（平时不联网）" style="flex:1.6;padding:5px 0;border:1px dashed #2da44e;border-radius:6px;background:#fff;color:#1a7f37;font-size:11px;cursor:pointer;">
-          🔄 检查更新
-        </button>
-      </div>
-      <div id="cgg-status" style="padding:6px 8px;background:#f3f6fb;border-radius:6px;font-size:12px;word-break:break-all;"></div>
-      <div id="cgg-cu" style="margin-top:4px;font-size:11px;color:#0969da;display:none;"></div>
-      <div id="cgg-stats" style="margin-top:3px;font-size:11px;color:#57606a;"></div>
-      <div id="cgg-log" style="margin-top:6px;max-height:130px;overflow:auto;font:11px/1.4 Consolas,monospace;color:#57606a;white-space:pre-wrap;user-select:text;"></div>
-      <div style="margin-top:6px;font-size:11px;color:#8c959f;">⚡ v${CURRENT_VER} 抢到强制置顶+24h到期自动续抢+五层防误删硬锁。</div>
+
+      <!-- 实时遥测状态与日志区 -->
+      <div id="cgg-status" style="padding:6px 8px;background:#f1f5f9;border-radius:7px;font-size:11.5px;font-weight:600;color:#0f172a;word-break:break-all;"></div>
+      <div id="cgg-sched-bar" style="display:none;margin-top:4px;padding:4px 8px;background:#f3e8ff;border:1px solid #d8b4fe;border-radius:6px;font-size:11px;color:#581c87;justify-content:space-between;align-items:center;"></div>
+      <div id="cgg-cu" style="margin-top:4px;font-size:11px;color:#0369a1;font-weight:500;display:none;"></div>
+      <div id="cgg-stats" style="margin-top:3px;font-size:11px;color:#64748b;"></div>
+      <div id="cgg-log" style="margin-top:6px;max-height:115px;overflow:auto;padding:4px 6px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;font:10.5px/1.42 Consolas,monospace;color:#475569;white-space:pre-wrap;user-select:text;"></div>
+      <div style="margin-top:5px;font-size:10.5px;color:#94a3b8;text-align:center;">⚡ Gen 3 全自动版 · 一键启动 · 双向定时 · 五层防误删硬锁</div>
     </div>
   `;
   document.body.appendChild(root);
@@ -2330,6 +2732,13 @@ while True:
     $("#cgg-min").textContent = hidden ? "—" : "□";
   };
 
+  function syncStopInputVisibility() {
+    const mode = $("#cgg-autostop-mode").value;
+    $("#cgg-autostop-hours").style.display = mode === "clock" ? "none" : "";
+    $("#cgg-autostop-clock").style.display = mode === "clock" ? "" : "none";
+    $("#cgg-start").textContent = $("#cgg-sched-en").checked ? "⏰ 预约定时开抢" : "▶️ 开始抢卡";
+  }
+
   function syncPrefsToUi() {
     root.querySelectorAll("input[data-t]").forEach((c) => {
       c.checked = prefs.rotation.includes(c.dataset.t);
@@ -2337,10 +2746,18 @@ while True:
     $("#cgg-a100-shape").value = prefs.a100Shape || "both";
     $("#cgg-int").value = prefs.intervalMin;
     $("#cgg-max").value = prefs.maxAttempts;
-    $("#cgg-focus-alert").checked = prefs.focusOnGrab !== false;
-    $("#cgg-regrab-24h").checked = prefs.autoRegrab24h !== false;
+    $("#cgg-autorun").value = prefs.autoRunMode || "none";
+    $("#cgg-sched-en").checked = Boolean(prefs.schedStartEnabled);
+    $("#cgg-sched-time").value = prefs.schedStartTime || "07:30";
+    $("#cgg-autostop-en").checked = Boolean(prefs.autoStopEnabled);
+    $("#cgg-autostop-mode").value = prefs.autoStopMode || "duration";
+    $("#cgg-autostop-hours").value = prefs.autoStopHours ?? 3;
+    $("#cgg-autostop-clock").value = prefs.autoStopClock || "01:00";
+    $("#cgg-focus-alert").checked = Boolean(prefs.focusOnGrab);
+    $("#cgg-regrab-24h").checked = Boolean(prefs.autoRegrab24h);
     $("#cgg-precheck").checked = prefs.preCheckAccount !== false;
     $("#cgg-watch").checked = Boolean(prefs.idleWatch);
+    syncStopInputVisibility();
   }
 
   function readPrefsFromUi() {
@@ -2351,6 +2768,13 @@ while True:
       a100Shape: $("#cgg-a100-shape").value || "both",
       intervalMin: Math.max(0.4, Number($("#cgg-int").value) || 0.5),
       maxAttempts: Math.min(999, Math.max(0, Math.floor(Number($("#cgg-max").value)) || 0)),
+      autoRunMode: $("#cgg-autorun").value || "none",
+      schedStartEnabled: $("#cgg-sched-en").checked,
+      schedStartTime: $("#cgg-sched-time").value || "07:30",
+      autoStopEnabled: $("#cgg-autostop-en").checked,
+      autoStopMode: $("#cgg-autostop-mode").value || "duration",
+      autoStopHours: Math.min(23.5, Math.max(0.1, Number($("#cgg-autostop-hours").value) || 3)),
+      autoStopClock: $("#cgg-autostop-clock").value || "01:00",
       focusOnGrab: $("#cgg-focus-alert").checked,
       autoRegrab24h: $("#cgg-regrab-24h").checked,
       preCheckAccount: $("#cgg-precheck").checked,
@@ -2358,15 +2782,27 @@ while True:
     };
     $("#cgg-int").value = prefs.intervalMin;
     $("#cgg-max").value = prefs.maxAttempts;
+    $("#cgg-autostop-hours").value = prefs.autoStopHours;
+    syncStopInputVisibility();
     savePrefsStorage(prefs);
     return rotation;
   }
 
-  // 用户在运行/看护中途随时勾选目标卡、提醒或 24h 续抢开关时立即持久化生效
   root.querySelectorAll("input[data-t]").forEach((el) => {
     el.addEventListener("change", () => readPrefsFromUi());
   });
-  ["#cgg-focus-alert", "#cgg-regrab-24h", "#cgg-precheck", "#cgg-watch", "#cgg-a100-shape", "#cgg-int", "#cgg-max"].forEach((sel) => {
+  [
+    "#cgg-focus-alert",
+    "#cgg-regrab-24h",
+    "#cgg-precheck",
+    "#cgg-watch",
+    "#cgg-a100-shape",
+    "#cgg-int",
+    "#cgg-max",
+    "#cgg-autorun",
+    "#cgg-sched-en",
+    "#cgg-sched-time",
+  ].forEach((sel) => {
     $(sel)?.addEventListener("change", () => {
       readPrefsFromUi();
       if (S.grabbedGpu && connState() === "connected") {
@@ -2376,24 +2812,83 @@ while True:
     });
   });
 
+  ["#cgg-autostop-en", "#cgg-autostop-mode", "#cgg-autostop-hours", "#cgg-autostop-clock"].forEach((sel) => {
+    $(sel)?.addEventListener("change", () => {
+      readPrefsFromUi();
+      if (!prefs.autoStopEnabled) {
+        cancelAutoStop(true);
+      } else if (connState() === "connected") {
+        armAutoStopFromPrefs("在线重设定时关卡");
+      }
+      render();
+    });
+  });
+
+  // 快捷预约按钮 (+30m / +1h)
+  root.querySelectorAll(".cgg-qdelay").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const mins = Number(btn.dataset.delay || 30);
+      const t = new Date(Date.now() + mins * 60000);
+      const hhmm = `${String(t.getHours()).padStart(2, "0")}:${String(t.getMinutes()).padStart(2, "0")}`;
+      $("#cgg-sched-time").value = hhmm;
+      $("#cgg-sched-en").checked = true;
+      readPrefsFromUi();
+      const targetMs = t.getTime();
+      S.running = false;
+      S.scheduledStartAt = targetMs;
+      saveSession();
+      setTabProtection(true);
+      sendExtMsg({ type: "setAlarm", kind: "start", when: targetMs });
+      addLog(`⏰ 已快捷预约 ${mins} 分钟后 (${hhmm}) 自动开抢！`);
+      render();
+    });
+  });
+
+  $("#cgg-cancel-stop-btn").onclick = () => {
+    $("#cgg-autostop-en").checked = false;
+    readPrefsFromUi();
+    cancelAutoStop(true);
+  };
+
   let lastLogText = "";
   function render() {
     const stMap = { connected: "已连接", connecting: "连接中", disconnected: "未连接", unknown: "加载中" };
     const view = cachedView();
     const gpu = view.gpu;
+    const now = Date.now();
     let badge = "⚪ 空闲";
-    if (S.running || S.watching) {
+    if (S.running || S.watching || S.scheduledStartAt > now || S.autoStopAt > now) {
       setTabProtection(true);
     }
     if (S.running) {
-      const waitSec = S.nextAt > Date.now() ? ` · ${Math.ceil((S.nextAt - Date.now()) / 1000)}秒后下一轮` : "";
+      const waitSec = S.nextAt > now ? ` · ${Math.ceil((S.nextAt - now) / 1000)}s后下一轮` : "";
       badge = `🟢 抢卡中 #${attemptLabel()}${waitSec}`;
+    } else if (S.scheduledStartAt > now) {
+      badge = `⏰ 预约待命 (${formatCountdown(S.scheduledStartAt - now)} 后开抢)`;
     } else if (S.watching) {
-      const mins = Math.max(0, Math.floor((Date.now() - S.grabbedAt) / 60000));
-      badge = `🛡️ 看护中 (${S.grabbedGpu} · 已连 ${mins}分)`;
+      const mins = Math.max(0, Math.floor((now - S.grabbedAt) / 60000));
+      badge = `🛡️ 看护中 (${S.grabbedGpu} · ${mins}分)`;
     }
     const gpuLabel = gpu || (view.conn === "connected" && /\(\s*GPU\s*\)|\bGPU\b/i.test(connText()) ? "GPU识别中" : "");
     $("#cgg-status").textContent = `${badge} ｜ 运行时：${stMap[view.conn]}${gpuLabel ? " (" + gpuLabel + ")" : ""}`;
+
+    const schedBar = $("#cgg-sched-bar");
+    const schedParts = [];
+    if (S.scheduledStartAt > now) {
+      const hm = new Date(S.scheduledStartAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      schedParts.push(`⏰ 定时开抢: ${hm} (剩 ${formatCountdown(S.scheduledStartAt - now)})`);
+    }
+    if (S.autoStopAt > now) {
+      const hm = new Date(S.autoStopAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      schedParts.push(`🛑 定时关卡: ${hm} (剩 ${formatCountdown(S.autoStopAt - now)})`);
+    }
+    if (schedParts.length) {
+      schedBar.style.display = "flex";
+      schedBar.textContent = schedParts.join(" ｜ ");
+    } else {
+      schedBar.style.display = "none";
+    }
+
     const br = inspectBridge();
     const ui = br?.net?.userInfo;
     const blkCount = br?.net?.blockedCount || 0;
@@ -2418,6 +2913,46 @@ while True:
     }
   }
 
+  // ⚡ 一键极速启动：自动套用 0.4m 高配极速参数 + 抢到自动运行全部单元格（若当前已持目标卡则直接一键跑代码）
+  $("#cgg-oneclick").onclick = async () => {
+    if (S.running || loopBusy) return;
+    const checked = [...root.querySelectorAll("input[data-t]")].filter((c) => c.checked);
+    if (!checked.length) {
+      ["H100", "G4", "A100"].forEach((t) => {
+        const el = root.querySelector(`input[data-t="${t}"]`);
+        if (el) el.checked = true;
+      });
+    }
+    $("#cgg-int").value = "0.4";
+    if ($("#cgg-autorun").value === "none") {
+      $("#cgg-autorun").value = "all";
+    }
+    $("#cgg-sched-en").checked = false;
+    readPrefsFromUi();
+
+    if (connState() === "connected") {
+      const curGpu = await confirmAssignedGpu(4000);
+      if (matchesTarget(curGpu, prefs.rotation) || isProtectedHighTier(curGpu)) {
+        if (prefs.autoStopEnabled && !S.autoStopAt) armAutoStopFromPrefs("一键启动排期");
+        await triggerAutoRunNotebook(prefs.autoRunMode, `一键启动（当前已连 ${curGpu || "GPU"}）`);
+        return;
+      }
+    }
+    await startGrabNow({ express: true, keepPrefs: true });
+  };
+
+  // ▶️ 立即执行所选笔记本动作
+  $("#cgg-run-now").onclick = async () => {
+    readPrefsFromUi();
+    const mode = prefs.autoRunMode === "none" ? "all" : prefs.autoRunMode;
+    if (connState() !== "connected") {
+      addLog("⚠️ 当前尚未连接 GPU 运行时，请先抢卡或点顶部「⚡ 一键极速启动」");
+      return;
+    }
+    await triggerAutoRunNotebook(mode, "手动立即执行");
+  };
+
+  // ▶️ 开始抢卡 / ⏰ 预约定时开抢
   $("#cgg-start").onclick = async () => {
     if (S.running || loopBusy) return;
     const rotation = readPrefsFromUi();
@@ -2425,34 +2960,22 @@ while True:
       alert("请至少勾选一种目标 GPU 卡型（H100 / G4 / A100 / L4 / T4）。");
       return;
     }
-    if (!IS_EXT && typeof Notification !== "undefined" && Notification.permission === "default") {
-      Notification.requestPermission().catch(() => {});
+    if (prefs.schedStartEnabled) {
+      const r = resolveClockTargetMs(prefs.schedStartTime);
+      S.running = false;
+      S.watching = false;
+      S.scheduledStartAt = r.ms;
+      saveSession();
+      setTabProtection(true);
+      sendExtMsg({ type: "setAlarm", kind: "start", when: r.ms });
+      addLog(`⏰ 已开启定时预约：将于 ${r.label} 自动启动抢卡（倒计时 ${formatCountdown(r.ms - Date.now())}）`);
+      render();
+      return;
     }
-    S.running = true;
-    S.watching = false;
-    S.round = 0;
-    S.attempt = 0;
-    S.nextAt = 0;
-    S.weConnected = false;
-    S.preChecked = false;
-    S.lockedTypes = [];
-    S.stats = {};
-    saveSession();
-    setTabProtection(true);
-    addLog(
-      `🚀 启动 v${CURRENT_VER} 抢卡：${rotation.join(" → ")}（A100:${prefs.a100Shape}，轮间约 ${prefs.intervalMin} 分钟，24h续抢:${
-        prefs.autoRegrab24h ? "开" : "关"
-      }，${unlimited() ? "不限次数直至抢到" : "最多 " + prefs.maxAttempts + " 次"}）`
-    );
-    loopBusy = true;
-    try {
-      await runGrabRound();
-    } finally {
-      loopBusy = false;
-    }
+    await startGrabNow({ keepPrefs: true });
   };
 
-  $("#cgg-stop").onclick = () => stopAll("已手动停止");
+  $("#cgg-stop").onclick = () => stopAll("已手动停止", false);
   $("#cgg-acct").onclick = () => manualAccountCheck();
   $("#cgg-check").onclick = () => selfCheck();
 
@@ -2550,23 +3073,33 @@ while True:
       if (msg.type === "togglePanel") {
         const hidden = root.style.display === "none";
         root.style.display = hidden ? "" : "none";
-      } else if (msg.type === "remoteStop" && S.running) {
-        stopAll(msg.reason || "其它标签页已抢到卡");
+      } else if (msg.type === "remoteStop" && (S.running || S.scheduledStartAt > 0)) {
+        stopAll(msg.reason || "其它标签页已抢到卡", false);
+      } else if (msg.type === "cancelAutoStop") {
+        $("#cgg-autostop-en").checked = false;
+        readPrefsFromUi();
+        cancelAutoStop(true);
+      } else if (msg.type === "alarmFired") {
+        schedulerTick().catch(() => {});
       }
     });
   }
 
   loadPrefsStorage((saved) => {
     if (saved) prefs = { ...PREF_DEFAULTS, ...saved };
+    S.running = false;
+    S.watching = false;
+    S.nextAt = 0;
     syncPrefsToUi();
+    if (S.scheduledStartAt > Date.now()) {
+      sendExtMsg({ type: "setAlarm", kind: "start", when: S.scheduledStartAt });
+    }
+    if (S.autoStopAt > Date.now()) {
+      sendExtMsg({ type: "setAlarm", kind: "stop", when: S.autoStopAt });
+      if (S.autoStopAt - 60000 > Date.now()) {
+        sendExtMsg({ type: "setAlarm", kind: "stop_warn", when: S.autoStopAt - 60000 });
+      }
+    }
     render();
-    if (S.running || S.watching) {
-      setTabProtection(true);
-    }
-    if (S.running) {
-      if (!S.nextAt || S.nextAt < Date.now() + 3000) S.nextAt = Date.now() + 4000;
-      saveSession();
-      addLog("页面恢复就绪，按倒计时准备下一轮连试…");
-    }
   });
 })();

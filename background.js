@@ -1,11 +1,12 @@
-// Colab GPU 抢卡助手 - 后台服务脚本 (Manifest V3) v2.2.0
+// GPU 抢卡助手 - 第三代后台服务与定时调度引擎 (Manifest V3) v3.0.0
 // 职责：
-// 1) 抢到卡时立即将 Colab 所在浏览器窗口拉到电脑屏幕最前端激活 + 发送常驻桌面通知；
-// 2) 点击工具栏图标或系统通知时切换回目标 Colab 标签页；
-// 3) 任一标签抢到卡时自动停止同浏览器其它抢卡标签；
-// 4) 仅在用户主动点击「🔄 检查更新」按钮时查询 GitHub Releases 最新版本（平时绝不后台自动联网）。
+// 1) 抢到卡时可将目标窗口拉到屏幕最前端激活 + 发送常驻桌面通知；
+// 2) 第三代双向精准定时唤醒（chrome.alarms）：支持「定时预约开抢」与「定时自动关卡停费（含 60s 预警）」，无视后台标签节流；
+// 3) 任一标签抢到卡时自动停止同窗口其它抢卡标签；
+// 4) 仅在用户主动点击「🔄 检查更新」按钮时查询 GitHub Releases 最新版本（平时零后台联网）。
 
 const GITHUB_LATEST_API = "https://api.github.com/repos/liraelcelebrate-beep/colab-gpu-grabber/releases/latest";
+const ALARM_PREFIX = "cgg_v3_";
 let lastAlertTab = null; // { tabId, windowId }
 
 function bringTabToFront(target) {
@@ -16,6 +17,37 @@ function bringTabToFront(target) {
   if (typeof target.tabId === "number") {
     chrome.tabs.update(target.tabId, { active: true }).catch(() => {});
   }
+}
+
+async function clearTabAlarms(tabId) {
+  if (typeof tabId !== "number" || !chrome.alarms) return;
+  try {
+    const all = await chrome.alarms.getAll();
+    const suffix = `_${tabId}`;
+    for (const a of all) {
+      if (a.name.startsWith(ALARM_PREFIX) && a.name.endsWith(suffix)) {
+        await chrome.alarms.clear(a.name);
+      }
+    }
+  } catch {}
+}
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  clearTabAlarms(tabId);
+});
+
+if (chrome.alarms) {
+  chrome.alarms.onAlarm.addListener((alarm) => {
+    if (!alarm || !alarm.name.startsWith(ALARM_PREFIX)) return;
+    // name format: cgg_v3_<kind>_<tabId>
+    const rest = alarm.name.slice(ALARM_PREFIX.length);
+    const idx = rest.lastIndexOf("_");
+    if (idx <= 0) return;
+    const kind = rest.slice(0, idx);
+    const tabId = Number(rest.slice(idx + 1));
+    if (!Number.isFinite(tabId)) return;
+    chrome.tabs.sendMessage(tabId, { type: "alarmFired", kind, firedAt: Date.now() }).catch(() => {});
+  });
 }
 
 chrome.action.onClicked.addListener(async (tab) => {
@@ -31,7 +63,10 @@ chrome.notifications.onClicked.addListener((notifId) => {
   chrome.notifications.clear(notifId).catch(() => {});
 });
 
-chrome.notifications.onButtonClicked.addListener((notifId) => {
+chrome.notifications.onButtonClicked.addListener((notifId, btnIdx) => {
+  if (notifId.startsWith("cgg_stopwarn_") && btnIdx === 0 && lastAlertTab?.tabId) {
+    chrome.tabs.sendMessage(lastAlertTab.tabId, { type: "cancelAutoStop" }).catch(() => {});
+  }
   bringTabToFront(lastAlertTab);
   chrome.notifications.clear(notifId).catch(() => {});
 });
@@ -39,6 +74,30 @@ chrome.notifications.onButtonClicked.addListener((notifId) => {
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === "protectTab" && sender.tab && sender.tab.id) {
     chrome.tabs.update(sender.tab.id, { autoDiscardable: msg.discardable === true }).catch(() => {});
+    return false;
+  }
+
+  if (msg.type === "setAlarm" && sender.tab && sender.tab.id && chrome.alarms) {
+    const tabId = sender.tab.id;
+    const kind = String(msg.kind || "start");
+    const when = Number(msg.when || 0);
+    if (when > Date.now()) {
+      chrome.alarms.create(`${ALARM_PREFIX}${kind}_${tabId}`, { when });
+      chrome.tabs.update(tabId, { autoDiscardable: false }).catch(() => {});
+    }
+    sendResponse({ ok: true });
+    return false;
+  }
+
+  if (msg.type === "clearAlarms" && sender.tab && sender.tab.id) {
+    const tabId = sender.tab.id;
+    const kind = msg.kind ? String(msg.kind) : "";
+    if (kind && chrome.alarms) {
+      chrome.alarms.clear(`${ALARM_PREFIX}${kind}_${tabId}`).catch(() => {});
+    } else {
+      clearTabAlarms(tabId);
+    }
+    sendResponse({ ok: true });
     return false;
   }
 
@@ -55,15 +114,18 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     const opts = {
       type: "basic",
       iconUrl: "icons/icon128.png",
-      title: msg.title || "Colab GPU 抢卡助手",
+      title: msg.title || "GPU 抢卡助手 (Gen 3)",
       message: msg.message || "",
       priority: 2,
       requireInteraction: Boolean(msg.sticky),
     };
-    if (msg.showFocusBtn) {
+    if (msg.cancelStopBtn) {
+      opts.buttons = [{ title: "🛑 取消本次定时关卡（继续使用）" }];
+    } else if (msg.showFocusBtn) {
       opts.buttons = [{ title: "立即切换到该 Colab 页面" }];
     }
-    chrome.notifications.create("cgg_" + Date.now(), opts);
+    const prefix = msg.cancelStopBtn ? "cgg_stopwarn_" : "cgg_";
+    chrome.notifications.create(prefix + Date.now(), opts);
     return false;
   }
 
