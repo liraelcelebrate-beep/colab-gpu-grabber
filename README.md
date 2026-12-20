@@ -1,7 +1,7 @@
-# ⚡ GPU 抢卡助手 · 第三代 (`v3.1.0`) | GPU Grabber Gen 3.1
+# ⚡ GPU 抢卡助手 · 第三代 (`v3.1.1`) | GPU Grabber Gen 3.1
 
 <p>
-  <img src="https://img.shields.io/badge/Generation-GEN%203.1%20%C2%B7%20v3.1.0-4f46e5?style=flat-square" alt="GEN 3.1 v3.1.0" />
+  <img src="https://img.shields.io/badge/Generation-GEN%203.1%20%C2%B7%20v3.1.1-4f46e5?style=flat-square" alt="GEN 3.1 v3.1.1" />
   <img src="https://img.shields.io/badge/Chrome%20%2F%20Edge-Manifest%20V3-2563eb?style=flat-square" alt="Manifest V3" />
   <img src="https://img.shields.io/badge/VRAM%20Guard-A100%2080GB%20Filter-0891b2?style=flat-square" alt="A100 80GB Filter" />
   <img src="https://img.shields.io/badge/Scheduler-3--Mode%20Smart%20Alarms-d97706?style=flat-square" alt="3-Mode Smart Scheduler" />
@@ -13,8 +13,8 @@
 
 > 🤝 致谢 **[LINUX DO 社区 (https://linux.do/)](https://linux.do/)** 的交流与支持！
 
-> ### **[📥 点击直接下载最新版安装包 (colab-gpu-grabber-v3.1.0.zip)](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases/download/v3.1.0/colab-gpu-grabber-v3.1.0.zip)** · **[Direct Download Gen 3.1 (.zip)](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases/download/v3.1.0/colab-gpu-grabber-v3.1.0.zip)**
-> 下载解压后，在 Chrome 打开 `chrome://extensions`（或 Edge 打开 `edge://extensions`）→ 开启右上角「**开发者模式**」→ 点击「**加载已解压的扩展程序**」选中解压后的文件夹即可使用！（老用户直接覆盖解压后在扩展页点一下刷新按钮 `↻` 即可无损升级至 `v3.1.0`）
+> ### **[📥 点击直接下载最新版安装包 (colab-gpu-grabber-v3.1.1.zip)](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases/download/v3.1.1/colab-gpu-grabber-v3.1.1.zip)** · **[Direct Download Gen 3.1.1 (.zip)](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases/download/v3.1.1/colab-gpu-grabber-v3.1.1.zip)**
+> 下载解压后，在 Chrome 打开 `chrome://extensions`（或 Edge 打开 `edge://extensions`）→ 开启右上角「**开发者模式**」→ 点击「**加载已解压的扩展程序**」选中解压后的文件夹即可使用！（老用户直接覆盖解压后在扩展页点一下刷新按钮 `↻` 即可无损升级至 `v3.1.1`）
 
 [中文说明](#-中文说明第三代--v310) · [v3.1.0 升级亮点](#-v310-核心升级亮点gen-31) · [三代演进对比](#-三代架构演进gen-1--gen-2--gen-31) · [English (Gen 3.1)](#-english--generation-31-v310) · [Releases](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases)
 
@@ -28,7 +28,8 @@
 
 独立的 **Chrome / Edge 浏览器扩展（Manifest V3）**——**无需安装 Tampermonkey（油猴），无需手写定时脚本**。打开笔记本页面，左下角即刻浮现第三代靛蓝模块化控制台，点一下 **「⚡ 一键极速启动」** 即可全自动接管从抢卡、部署运行到按时/空闲关卡停费的完整闭环。
 
-### 🔥 `v3.1.0` 核心升级亮点（Gen 3.1）
+### 🔥 `v3.1.1` 核心升级亮点（Gen 3.1）
+- **🫧 迷你悬浮胶囊（可缩小模式）+ 紧凑缩放 + 防顶出屏**：面板新增 `max-height: calc(100vh - 24px)` 内部平滑滚动，顶栏永不被高分屏缩放顶出视口；支持一键缩小为可拖动 **迷你状态悬浮胶囊（`🫧` / 双击顶栏）**、折叠顶栏（`—`）及 **紧凑/标准缩放**，不遮挡笔记本代码。
 - **🎯 A100 显存下限过滤（拒收 40GB 残血卡）**：从 `/api/colab/resources` 与页面实时读取真实 GPU 显存容量，勾选 **「仅收 80GB」** 后抽到 40GB A100 将自动经受控单次令牌释放并重抢 80GB 满血卡（读不到显存时按 Fail-Closed 原则保留防误删）。
 - **🛡️ 错误分级智能退避（防风控不触发验证码）**：普通无库存 `AssignFailure [4]` 保持 `0.4m ± 20%` 极速轮询；遭遇 `HTTP 429` 限频自动指数退避（`1.5m → 3m → 6m → 8m`）；连续 15 轮全缺货自动切入低频防风控巡航。
 - **🔍 超时“迟到孤儿卡”静默对账认领**：每轮开抢前与超时切卡后自动核对活跃会话，压线分配成功的目标卡立刻认领触发成功，后台残留低配孤儿卡经五层硬锁证实后及时清理。
@@ -148,7 +149,7 @@ flowchart TD
 ---
 
 ### 📦 安装与升级方法（30 秒）
-1. 点击下载 **[📥 colab-gpu-grabber-v3.1.0.zip](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases/download/v3.1.0/colab-gpu-grabber-v3.1.0.zip)** 并解压到本地任意固定目录。
+1. 点击下载 **[📥 colab-gpu-grabber-v3.1.1.zip](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases/download/v3.1.1/colab-gpu-grabber-v3.1.1.zip)** 并解压到本地任意固定目录。
 2. Chrome 地址栏输入 `chrome://extensions`（Edge 输入 `edge://extensions`），开启右上角 **开发者模式**。
 3. 点击左上角 **加载已解压的扩展程序**，选中解压后的文件夹即可（从旧版升级的用户直接覆盖文件后在扩展卡片点击刷新图标 `↻`，再刷新笔记本网页即可看到 `GEN 3.1 · v3.1.0` 标识）。
 
@@ -196,7 +197,7 @@ flowchart TD
 - **🔗 Optional Local Gateway Tunnel Hot-Sync (OFF by default)**: When enabled, captures `https://*.trycloudflare.com` URLs from notebook outputs and pushes them strictly to local loopback (`http://127.0.0.1:*` / `http://localhost:*`).
 
 ### 📦 Installation (30 Seconds)
-1. Download **[colab-gpu-grabber-v3.1.0.zip](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases/download/v3.1.0/colab-gpu-grabber-v3.1.0.zip)** and extract it.
+1. Download **[colab-gpu-grabber-v3.1.1.zip](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases/download/v3.1.1/colab-gpu-grabber-v3.1.1.zip)** and extract it.
 2. Open `chrome://extensions` (or `edge://extensions`) and enable **Developer mode**.
 3. Click **Load unpacked** and select the extracted folder.
 

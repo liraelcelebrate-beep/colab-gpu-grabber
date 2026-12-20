@@ -1,14 +1,14 @@
-// GPU 抢卡助手 (for Google Colab) v3.1.0 [GEN 3.1 · 第三代全自动工作站]
-// v3.1.0 核心升级：
-// 1) 🎯 A100 显存下限过滤（可选仅收 80GB，拒收 40GB 残血卡，走五层硬锁受控令牌释放重抢）；
-// 2) 🛡️ 错误分级智能退避（AssignFailure 保持极速，HTTP 429 指数退避，长空窗自动巡航防风控）；
-// 3) 🔍 超时“迟到孤儿卡”静默对账认领（防漏领已中标卡或后台残留低配卡白扣 CU）；
-// 4) 🚀 自动放行「不受信任笔记本 · 仍然运行 (Run anyway)」弹窗（仅限自动执行窗口，严绕验证码/配额/删卡框）；
-// 5) 🛑 三模定时关卡停费（按时长 / 指定时刻 / 任务跑完空闲 N 分钟自动停卡，均带 60s 预警与一键取消）+ 鼠标活跃礼让；
-// 6) 📊 剩余 CU 可用小时折算 + 本地 24h/7d 命中率统计 + 可选本地网关 trycloudflare.com 隧道自动热同步（默认关闭）。
+// GPU 抢卡助手 (for Google Colab) v3.1.1 [GEN 3.1 · 第三代全自动工作站]
+// v3.1.1 核心升级：
+// 1) 🫧 迷你悬浮胶囊/可缩小模式 + 紧凑缩放 + 视口自适应滚动（彻底解决高分屏缩放下面板顶部被顶出屏幕的问题）；
+// 2) 🎯 A100 显存下限过滤（可选仅收 80GB，拒收 40GB 残血卡，走五层硬锁受控令牌释放重抢）；
+// 3) 🛡️ 错误分级智能退避（AssignFailure 保持极速，HTTP 429 指数退避，长空窗自动巡航防风控）；
+// 4) 🔍 超时“迟到孤儿卡”静默对账认领 + 自动放行「不受信任笔记本 · 仍然运行 (Run anyway)」弹窗；
+// 5) 🛑 三模定时关卡停费（满时长 / 指定时刻 / 任务空闲 N 分钟自动停卡，均带 60s 预警与一键取消）+ 鼠标活跃礼让；
+// 6) 📊 剩余 CU 可用小时折算 + 本地 24h/7d 命中率统计 + 可选本地网关 trycloudflare.com 隧道热同步（自动过滤旧输出防误推）。
 (() => {
   "use strict";
-  const CURRENT_VER = "3.1.0";
+  const CURRENT_VER = "3.1.1";
   if (window.top !== window) return;
   if (window.__colabGpuGrabberVer === CURRENT_VER) return;
   if (window.__cggTimerId) {
@@ -63,6 +63,8 @@
     tunnelSyncEnabled: false, // 可选功能（默认关闭）：自动捕获 trycloudflare.com 并同步本机 127.0.0.1 网关
     tunnelSyncEndpoint: "http://127.0.0.1:18088/_admin/endpoint",
     tunnelSyncToken: "",
+    panelMode: "full", // "full" | "bar" | "pill" (迷你悬浮球/胶囊模式)
+    compactMode: false, // 紧凑缩放模式，适配小屏/高缩放笔记本视口
   };
 
   const STATE_DEFAULTS = {
@@ -2617,9 +2619,23 @@ while True:
   }
 
   // Option A（可选 · 默认关闭）：扫描笔记本输出的 trycloudflare.com 隧道地址并热同步至本机回环网关
+  // v3.1.1: 记录连接前页面已存在的旧隧道基线，自动同步时只推送本次新生成的隧道，彻底避免误推历史缓存输出
   let lastTunnelScanAt = 0;
   let tunnelSyncBusy = false;
+  let tunnelBaselineCapturedFor = "";
+  const baselineTunnelUrls = new Set();
   const tunnelPushAttempts = new Map(); // url -> { count, lastAt }
+
+  async function captureTunnelBaseline(connKey) {
+    tunnelBaselineCapturedFor = connKey;
+    baselineTunnelUrls.clear();
+    try {
+      const scan = await bridgeAction("scanTunnelUrls", {}, 2000);
+      if (scan?.ok && Array.isArray(scan.urls)) {
+        scan.urls.forEach((u) => baselineTunnelUrls.add(String(u).replace(/\/+$/, "")));
+      }
+    } catch {}
+  }
 
   function pushEndpointViaBackground(gatewayUrl, token, upstreamBase, gpu) {
     if (IS_EXT && chrome.runtime?.sendMessage) {
@@ -2644,12 +2660,19 @@ while True:
     if (!manual && (!prefs.tunnelSyncEnabled || connState() !== "connected")) return;
     tunnelSyncBusy = true;
     try {
-      const scan = await bridgeAction("scanTunnelUrls", {}, 2500);
-      let latestUrl = scan?.ok ? String(scan.latest || "") : "";
-      if (!latestUrl) {
-        const m = (document.body?.innerText || "").match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/gi);
-        if (m && m.length) latestUrl = m[m.length - 1].replace(/\/+$/, "");
+      const connKey = `${connectedSince || 0}_${S.grabbedManagedId || ""}`;
+      if (!manual && tunnelBaselineCapturedFor !== connKey) {
+        await captureTunnelBaseline(connKey);
+        return;
       }
+      const scan = await bridgeAction("scanTunnelUrls", {}, 2500);
+      let candidateUrls = scan?.ok && Array.isArray(scan.urls) ? scan.urls.map((u) => String(u).replace(/\/+$/, "")) : [];
+      if (!candidateUrls.length) {
+        const m = (document.body?.innerText || "").match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/gi);
+        if (m && m.length) candidateUrls = m.map((u) => u.replace(/\/+$/, ""));
+      }
+      const filtered = manual ? candidateUrls : candidateUrls.filter((u) => !baselineTunnelUrls.has(u));
+      const latestUrl = filtered.length ? filtered[filtered.length - 1] : "";
       if (!latestUrl) {
         if (manual) addLog("🔗 未在当前笔记本输出中检测到 https://*.trycloudflare.com 隧道地址");
         return;
@@ -2708,24 +2731,34 @@ while True:
     window.__cggTimerId = setInterval(tickHandler, 1000);
   }
 
-  // ---------------- 第三代 (Gen 3 · v3.0.0) 模块化工作站悬浮面板 UI ----------------
+  // ---------------- 第三代 (Gen 3.1 · v3.1.1) 可缩小悬浮球 + 自适应视口工作站 UI ----------------
   const root = document.createElement("div");
   root.id = "cgg-root";
   root.dataset.ver = CURRENT_VER;
-  root.dataset.gen = "3";
+  root.dataset.gen = "3.1";
   root.style.cssText =
-    "position:fixed;left:18px;bottom:18px;z-index:2147483647;width:350px;background:#ffffff;color:#1e293b;" +
+    "position:fixed;left:16px;bottom:16px;z-index:2147483647;width:342px;max-height:calc(100vh - 24px);" +
+    "display:flex;flex-direction:column;background:#ffffff;color:#1e293b;" +
     "border:1px solid #cbd5e1;border-radius:14px;box-shadow:0 12px 32px rgba(15,23,42,.22);" +
     "font:12px/1.45 system-ui,-apple-system,'Microsoft YaHei',sans-serif;user-select:none;overflow:hidden;";
   root.innerHTML = `
-    <div id="cgg-hdr" style="display:flex;justify-content:space-between;align-items:center;padding:10px 13px;background:linear-gradient(135deg,#0f172a 0%,#1e3a8a 58%,#2563eb 100%);color:#ffffff;cursor:move;">
-      <div style="display:flex;align-items:center;gap:7px;">
-        <strong style="font-size:13.5px;letter-spacing:.2px;">⚡ GPU 抢卡助手</strong>
-        <span style="padding:1.5px 7px;border-radius:999px;background:rgba(56,189,248,.22);border:1px solid rgba(125,211,252,.55);color:#e0f2fe;font-size:10.5px;font-weight:700;letter-spacing:.4px;">GEN 3.1 · v${CURRENT_VER}</span>
-      </div>
-      <span id="cgg-min" title="折叠 / 展开" style="cursor:pointer;padding:2px 7px;border-radius:6px;background:rgba(255,255,255,.12);color:#f8fafc;font-weight:700;">—</span>
+    <div id="cgg-pill" title="点击展开 GPU 抢卡助手面板（按住可拖动）" style="display:none;align-items:center;gap:7px;padding:7px 12px;background:linear-gradient(135deg,#0f172a 0%,#1e3a8a 58%,#2563eb 100%);color:#ffffff;cursor:move;white-space:nowrap;border-radius:999px;">
+      <span id="cgg-pill-dot" style="width:8px;height:8px;border-radius:999px;background:#38bdf8;flex:0 0 auto;"></span>
+      <span id="cgg-pill-txt" style="font-size:12px;font-weight:700;letter-spacing:.2px;">⚡ GPU 抢卡助手</span>
+      <span id="cgg-pill-expand" title="展开完整面板" style="margin-left:2px;padding:1px 6px;border-radius:999px;background:rgba(255,255,255,.18);font-size:11px;font-weight:700;cursor:pointer;">⤢</span>
     </div>
-    <div id="cgg-body" style="padding:10px 12px;background:#ffffff;">
+    <div id="cgg-hdr" title="双击可一键缩小为悬浮胶囊（按住拖动）" style="flex:0 0 auto;display:flex;justify-content:space-between;align-items:center;padding:9px 11px;background:linear-gradient(135deg,#0f172a 0%,#1e3a8a 58%,#2563eb 100%);color:#ffffff;cursor:move;">
+      <div style="display:flex;align-items:center;gap:6px;min-width:0;">
+        <strong style="font-size:13px;letter-spacing:.2px;white-space:nowrap;">⚡ GPU 抢卡助手</strong>
+        <span style="padding:1px 6px;border-radius:999px;background:rgba(56,189,248,.22);border:1px solid rgba(125,211,252,.55);color:#e0f2fe;font-size:10px;font-weight:700;letter-spacing:.3px;white-space:nowrap;">v${CURRENT_VER}</span>
+      </div>
+      <div style="display:flex;align-items:center;gap:4px;flex:0 0 auto;">
+        <span id="cgg-compact-btn" title="切换紧凑/标准尺寸" style="cursor:pointer;padding:2px 6px;border-radius:6px;background:rgba(255,255,255,.14);color:#e0f2fe;font-size:10.5px;font-weight:700;">紧凑</span>
+        <span id="cgg-pill-btn" title="缩小为悬浮胶囊（不挡屏幕）" style="cursor:pointer;padding:2px 6px;border-radius:6px;background:rgba(255,255,255,.14);color:#f8fafc;font-size:11px;font-weight:700;">🫧</span>
+        <span id="cgg-min" title="折叠 / 展开正文" style="cursor:pointer;padding:2px 7px;border-radius:6px;background:rgba(255,255,255,.14);color:#f8fafc;font-weight:700;">—</span>
+      </div>
+    </div>
+    <div id="cgg-body" style="flex:1 1 auto;overflow-y:auto;overscroll-behavior:contain;padding:9px 11px;background:#ffffff;">
       <div id="cgg-upd-box" style="display:none;margin-bottom:8px;padding:7px 9px;background:#dafbe1;border:1px solid #82e596;border-radius:8px;font-size:11.5px;color:#116329;"></div>
       <div id="cgg-stop-warn-box" style="display:none;justify-content:space-between;align-items:center;gap:6px;margin-bottom:8px;padding:7px 9px;background:#fef2f2;border:1px solid #f87171;border-radius:8px;font-size:11.5px;color:#991b1b;font-weight:600;">
         <span id="cgg-stop-warn-txt">⚠️ 即将定时释放 GPU 停费！</span>
@@ -2737,9 +2770,10 @@ while True:
         <span>⚡ 一键极速启动</span>
         <span style="font-size:10.5px;font-weight:500;opacity:.92;">(极速抢卡 + 抢到自动运行)</span>
       </button>
-      <div style="display:flex;gap:7px;margin-bottom:8px;">
+      <div style="display:flex;gap:6px;margin-bottom:8px;">
         <button id="cgg-start" style="flex:1.25;padding:6px 0;border:0;border-radius:7px;background:#0f172a;color:#fff;font-weight:600;font-size:12px;cursor:pointer;">▶️ 开始抢卡</button>
-        <button id="cgg-stop" style="flex:1;padding:6px 0;border:1px solid #cbd5e1;border-radius:7px;background:#f8fafc;color:#334155;font-weight:600;font-size:12px;cursor:pointer;">⏹ 停止</button>
+        <button id="cgg-stop" style="flex:.85;padding:6px 0;border:1px solid #cbd5e1;border-radius:7px;background:#f8fafc;color:#334155;font-weight:600;font-size:12px;cursor:pointer;">⏹ 停止</button>
+        <button id="cgg-shrink-inline" type="button" title="缩小成迷你悬浮胶囊，不遮挡笔记本" style="flex:.65;padding:6px 0;border:1px solid #bfdbfe;border-radius:7px;background:#eff6ff;color:#1d4ed8;font-weight:600;font-size:11.5px;cursor:pointer;">🫧 缩小</button>
       </div>
 
       <!-- 模块 1：目标卡型与轮询策略 -->
@@ -2883,32 +2917,109 @@ while True:
 
   const $ = (sel) => root.querySelector(sel);
 
+  function clampPanelInViewport() {
+    const r = root.getBoundingClientRect();
+    const maxL = Math.max(8, innerWidth - Math.min(r.width || 160, innerWidth - 16) - 8);
+    if (root.style.top && root.style.top !== "auto") {
+      const curTop = parseFloat(root.style.top) || 12;
+      const curLeft = parseFloat(root.style.left) || 16;
+      const maxT = Math.max(8, innerHeight - Math.min(r.height || 44, innerHeight - 16) - 8);
+      root.style.top = Math.max(8, Math.min(maxT, curTop)) + "px";
+      root.style.left = Math.max(8, Math.min(maxL, curLeft)) + "px";
+    } else {
+      const curLeft = parseFloat(root.style.left) || 16;
+      root.style.left = Math.max(8, Math.min(maxL, curLeft)) + "px";
+      root.style.bottom = "16px";
+    }
+  }
+
+  function applyPanelLayout() {
+    const mode = prefs.panelMode || "full";
+    const compact = Boolean(prefs.compactMode);
+    const pill = $("#cgg-pill");
+    const hdr = $("#cgg-hdr");
+    const body = $("#cgg-body");
+    const compactBtn = $("#cgg-compact-btn");
+    if (compactBtn) {
+      compactBtn.textContent = compact ? "标准" : "紧凑";
+      compactBtn.style.background = compact ? "rgba(56,189,248,.35)" : "rgba(255,255,255,.14)";
+    }
+    if (mode === "pill") {
+      pill.style.display = "flex";
+      hdr.style.display = "none";
+      body.style.display = "none";
+      root.style.width = "auto";
+      root.style.borderRadius = "999px";
+      root.style.border = "1px solid rgba(125,211,252,.55)";
+      root.style.background = "transparent";
+      root.style.zoom = "";
+    } else {
+      pill.style.display = "none";
+      hdr.style.display = "flex";
+      body.style.display = mode === "bar" ? "none" : "";
+      root.style.width = compact ? "312px" : "342px";
+      root.style.borderRadius = "14px";
+      root.style.border = "1px solid #cbd5e1";
+      root.style.background = "#ffffff";
+      root.style.zoom = compact ? "0.88" : "";
+      $("#cgg-min").textContent = mode === "bar" ? "□" : "—";
+    }
+    requestAnimationFrame(clampPanelInViewport);
+  }
+
+  function setPanelMode(nextMode) {
+    prefs.panelMode = nextMode;
+    savePrefsStorage(prefs);
+    applyPanelLayout();
+    render();
+  }
+
   (() => {
     const hdr = $("#cgg-hdr");
-    let dx = 0, dy = 0, dragging = false;
-    hdr.addEventListener("mousedown", (e) => {
-      if (e.target.id === "cgg-min") return;
+    const pill = $("#cgg-pill");
+    let dx = 0, dy = 0, startX = 0, startY = 0, dragging = false, moved = false, fromPill = false;
+    const beginDrag = (e, isPill) => {
+      if (!isPill && ["cgg-min", "cgg-pill-btn", "cgg-compact-btn"].includes(e.target.id)) return;
       dragging = true;
+      moved = false;
+      fromPill = isPill;
+      startX = e.clientX;
+      startY = e.clientY;
       const r = root.getBoundingClientRect();
       dx = e.clientX - r.left;
       dy = e.clientY - r.top;
+    };
+    hdr.addEventListener("mousedown", (e) => beginDrag(e, false));
+    pill.addEventListener("mousedown", (e) => beginDrag(e, true));
+    hdr.addEventListener("dblclick", (e) => {
+      if (["cgg-min", "cgg-pill-btn", "cgg-compact-btn"].includes(e.target.id)) return;
+      setPanelMode("pill");
     });
     window.addEventListener("mousemove", (e) => {
       if (!dragging) return;
-      root.style.left = Math.max(0, Math.min(innerWidth - 120, e.clientX - dx)) + "px";
-      root.style.top = Math.max(0, Math.min(innerHeight - 48, e.clientY - dy)) + "px";
+      if (Math.abs(e.clientX - startX) > 4 || Math.abs(e.clientY - startY) > 4) moved = true;
+      if (!moved) return;
+      root.style.left = Math.max(8, Math.min(innerWidth - 110, e.clientX - dx)) + "px";
+      root.style.top = Math.max(8, Math.min(innerHeight - 44, e.clientY - dy)) + "px";
       root.style.bottom = "auto";
     });
     window.addEventListener("mouseup", () => {
+      const wasPillClick = dragging && fromPill && !moved;
       dragging = false;
+      if (wasPillClick) setPanelMode("full");
     });
+    window.addEventListener("resize", clampPanelInViewport);
   })();
 
   $("#cgg-min").onclick = () => {
-    const body = $("#cgg-body");
-    const hidden = body.style.display === "none";
-    body.style.display = hidden ? "" : "none";
-    $("#cgg-min").textContent = hidden ? "—" : "□";
+    setPanelMode(prefs.panelMode === "bar" ? "full" : "bar");
+  };
+  $("#cgg-pill-btn").onclick = () => setPanelMode("pill");
+  $("#cgg-shrink-inline").onclick = () => setPanelMode("pill");
+  $("#cgg-compact-btn").onclick = () => {
+    prefs.compactMode = !prefs.compactMode;
+    savePrefsStorage(prefs);
+    applyPanelLayout();
   };
 
   function syncStopInputVisibility() {
@@ -2943,6 +3054,7 @@ while True:
     $("#cgg-sync-url").value = prefs.tunnelSyncEndpoint || "http://127.0.0.1:18088/_admin/endpoint";
     $("#cgg-sync-token").value = prefs.tunnelSyncToken || "";
     syncStopInputVisibility();
+    applyPanelLayout();
   }
 
   function readPrefsFromUi() {
@@ -3072,6 +3184,29 @@ while True:
     }
     const gpuLabel = gpu || (view.conn === "connected" && /\(\s*GPU\s*\)|\bGPU\b/i.test(connText()) ? "GPU识别中" : "");
     $("#cgg-status").textContent = `${badge} ｜ 运行时：${stMap[view.conn]}${gpuLabel ? " (" + gpuLabel + ")" : ""}`;
+
+    // 更新迷你悬浮胶囊的实时状态文本与指示灯颜色
+    const pillTxt = $("#cgg-pill-txt");
+    const pillDot = $("#cgg-pill-dot");
+    if (pillTxt && pillDot) {
+      if (S.running) {
+        const wSec = S.nextAt > now ? ` (${Math.ceil((S.nextAt - now) / 1000)}s)` : "";
+        pillTxt.textContent = `⚡ 抢卡中 #${attemptLabel()}${wSec}`;
+        pillDot.style.background = "#4ade80";
+      } else if (S.autoStopAt > now && S.autoStopAt - now <= 60000) {
+        pillTxt.textContent = `⚠️ ${Math.ceil((S.autoStopAt - now) / 1000)}s 后停卡`;
+        pillDot.style.background = "#f87171";
+      } else if (S.scheduledStartAt > now) {
+        pillTxt.textContent = `⏰ ${formatCountdown(S.scheduledStartAt - now)} 后开抢`;
+        pillDot.style.background = "#c084fc";
+      } else if (view.conn === "connected") {
+        pillTxt.textContent = `✅ ${gpuLabel || S.grabbedGpu || "GPU"} 在线`;
+        pillDot.style.background = "#38bdf8";
+      } else {
+        pillTxt.textContent = `⚡ GPU 抢卡助手`;
+        pillDot.style.background = "#94a3b8";
+      }
+    }
 
     const schedBar = $("#cgg-sched-bar");
     const schedParts = [];

@@ -1,4 +1,4 @@
-// GPU 抢卡助手 - 第三代后台服务与定时调度引擎 (Manifest V3) v3.1.0
+// GPU 抢卡助手 - 第三代后台服务与定时调度引擎 (Manifest V3) v3.1.1
 // 职责：
 // 1) 抢到卡时可将目标窗口拉到屏幕最前端激活 + 发送常驻桌面通知；
 // 2) 双向精准定时唤醒（chrome.alarms）：支持「定时预约开抢」与「定时/空闲自动关卡停费（含 60s 预警）」；
@@ -177,7 +177,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           body: JSON.stringify({
             upstream_base: upstreamBase,
             gpu: String(msg.gpu || ""),
-            source: "colab-gpu-grabber-v3.1.0",
+            source: "colab-gpu-grabber-v3.1.1",
             updated_at: new Date().toISOString(),
           }),
           signal: ctrl.signal,

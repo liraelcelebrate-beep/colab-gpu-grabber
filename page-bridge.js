@@ -1,4 +1,4 @@
-// GPU 抢卡助手 - 第三代 MAIN 世界状态桥、五层防误删硬锁与笔记本一键执行引擎 (page-bridge.js) v3.1.0
+// GPU 抢卡助手 - 第三代 MAIN 世界状态桥、五层防误删硬锁与笔记本一键执行引擎 (page-bridge.js) v3.1.1
 // 多重防误删保障（Fail-Closed 架构）+ Gen 3.1 升级能力：
 // 1) 旁路实时采集 GetUserInfo / ListAssignments / CreateAssignment / GetAssignment / /api/colab/resources（含真实 GPU 显存 GiB）；
 // 2) 直接读取 kernel.getEndpoint() / getCurrentSession() / runtime 获取真实硬件型号，杜绝未渲染完误判为 CPU；
@@ -8,7 +8,7 @@
 // 5) Gen 3.1 新增：笔记本单元格输出隧道 URL 扫描（可选本地网关热同步）与精准 GPU 显存探测。
 (() => {
   "use strict";
-  const VER = "3.1.0";
+  const VER = "3.1.1";
   if (window.__cggMainBridgeVer === VER) return;
   window.__cggMainBridgeV11 = true;
   window.__cggMainBridgeVer = VER;
