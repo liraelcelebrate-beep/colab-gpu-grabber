@@ -1,12 +1,15 @@
-// GPU 抢卡助手 - 第三代后台服务与定时调度引擎 (Manifest V3) v3.0.0
+// GPU 抢卡助手 - 第三代后台服务与定时调度引擎 (Manifest V3) v3.1.0
 // 职责：
 // 1) 抢到卡时可将目标窗口拉到屏幕最前端激活 + 发送常驻桌面通知；
-// 2) 第三代双向精准定时唤醒（chrome.alarms）：支持「定时预约开抢」与「定时自动关卡停费（含 60s 预警）」，无视后台标签节流；
+// 2) 双向精准定时唤醒（chrome.alarms）：支持「定时预约开抢」与「定时/空闲自动关卡停费（含 60s 预警）」；
 // 3) 任一标签抢到卡时自动停止同窗口其它抢卡标签；
-// 4) 仅在用户主动点击「🔄 检查更新」按钮时查询 GitHub Releases 最新版本（平时零后台联网）。
+// 4) 仅在用户主动点击「🔄 检查更新」按钮时查询 GitHub Releases 最新版本（平时零后台联网）；
+// 5) [v3.1.0 可选功能 · 默认关闭] 仅允许向本机回环地址 (127.0.0.1 / localhost) 热推送捕获的 trycloudflare.com 隧道地址。
 
 const GITHUB_LATEST_API = "https://api.github.com/repos/liraelcelebrate-beep/colab-gpu-grabber/releases/latest";
 const ALARM_PREFIX = "cgg_v3_";
+const LOCAL_GATEWAY_RE = /^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d{1,5})?(?:\/[^\s]*)?$/i;
+const TUNNEL_URL_RE = /^https:\/\/[a-z0-9-]+\.trycloudflare\.com\/?$/i;
 let lastAlertTab = null; // { tabId, windowId }
 
 function bringTabToFront(target) {
@@ -148,6 +151,53 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
     });
     return false;
+  }
+
+  if (msg.type === "pushEndpoint") {
+    (async () => {
+      const gatewayUrl = String(msg.gatewayUrl || "").trim();
+      const upstreamBase = String(msg.upstreamBase || "").trim().replace(/\/+$/, "");
+      if (!LOCAL_GATEWAY_RE.test(gatewayUrl)) {
+        sendResponse({ ok: false, error: "安全限制：仅允许推送到本机 127.0.0.1 / localhost 地址" });
+        return;
+      }
+      if (!TUNNEL_URL_RE.test(upstreamBase)) {
+        sendResponse({ ok: false, error: "隧道地址格式无效（仅支持 https://*.trycloudflare.com）" });
+        return;
+      }
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 5000);
+      try {
+        const headers = { "Content-Type": "application/json" };
+        const tok = String(msg.token || "").trim();
+        if (tok) headers.Authorization = `Bearer ${tok}`;
+        const res = await fetch(gatewayUrl, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            upstream_base: upstreamBase,
+            gpu: String(msg.gpu || ""),
+            source: "colab-gpu-grabber-v3.1.0",
+            updated_at: new Date().toISOString(),
+          }),
+          signal: ctrl.signal,
+        });
+        const text = await res.text().catch(() => "");
+        if (!res.ok) {
+          sendResponse({ ok: false, status: res.status, error: `本地网关返回 HTTP ${res.status}${text ? ": " + text.slice(0, 120) : ""}` });
+          return;
+        }
+        sendResponse({ ok: true, status: res.status, body: text.slice(0, 200) });
+      } catch (e) {
+        sendResponse({
+          ok: false,
+          error: e?.name === "AbortError" ? "连接本地网关超时 (5s)" : e?.message || String(e),
+        });
+      } finally {
+        clearTimeout(timer);
+      }
+    })();
+    return true;
   }
 
   if (msg.type === "checkUpdate") {

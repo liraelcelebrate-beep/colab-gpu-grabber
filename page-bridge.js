@@ -1,13 +1,14 @@
-// GPU 抢卡助手 - 第三代 MAIN 世界状态桥、五层防误删硬锁与笔记本一键执行引擎 (page-bridge.js) v3.0.0
-// 多重防误删保障（Fail-Closed 架构）+ Gen 3 自动化能力：
-// 1) 旁路实时采集 GetUserInfo / ListAssignments / CreateAssignment / GetAssignment / /api/colab/resources；
+// GPU 抢卡助手 - 第三代 MAIN 世界状态桥、五层防误删硬锁与笔记本一键执行引擎 (page-bridge.js) v3.1.0
+// 多重防误删保障（Fail-Closed 架构）+ Gen 3.1 升级能力：
+// 1) 旁路实时采集 GetUserInfo / ListAssignments / CreateAssignment / GetAssignment / /api/colab/resources（含真实 GPU 显存 GiB）；
 // 2) 直接读取 kernel.getEndpoint() / getCurrentSession() / runtime 获取真实硬件型号，杜绝未渲染完误判为 CPU；
-// 3) 自动释放前缀哨兵（unassignCurrent）：多源交叉核验，遇到任何 H100/G4/A100 或未证实低配卡直接硬阻断删除；
-// 4) 网络层（fetch + XHR）对 RuntimeService/DeleteAssignment 实施单次令牌与高配卡 ID 硬拦截；
-// 5) Gen 3 新增：一键自动运行笔记本（全部运行 / 首格代码 / 自动注入防闲置保活）与用户授权定时安全关卡（scheduledShutdown）。
+// 3) 自动释放前缀哨兵（unassignCurrent）：多源交叉核验，遇到任何受保护高配卡或未证实低配卡直接硬阻断删除；
+//    v3.1.0 新增受控低显存 A100 (40GB < 60GB) 校验：仅在用户显式勾选「仅收 A100 80GB」且权威显存证实为 40GB 时方放行单次释放令牌；
+// 4) 网络层（fetch + XHR）对 RuntimeService/DeleteAssignment 实施单次加密令牌与高配卡 ID 硬拦截；
+// 5) Gen 3.1 新增：笔记本单元格输出隧道 URL 扫描（可选本地网关热同步）与精准 GPU 显存探测。
 (() => {
   "use strict";
-  const VER = "3.0.0";
+  const VER = "3.1.0";
   if (window.__cggMainBridgeVer === VER) return;
   window.__cggMainBridgeV11 = true;
   window.__cggMainBridgeVer = VER;
@@ -30,10 +31,11 @@
   guard.allowedShape = Number(guard.allowedShape || 0);
   guard.at = Number(guard.at || 0);
 
-  let allowDeleteToken = null; // { managedId: string, expiresAt: number }
+  let allowDeleteToken = null; // { managedId: string, expiresAt: number, allowLowVramA100?: boolean }
 
   const HIGH_TIER_RE = /\b(H100|RTX\s*PRO\s*6000|G4|A100)\b|gpu-(?:h100|g4|a100)-/i;
   const KNOWN_GPU_RE = /\b(H100|RTX\s*PRO\s*6000|G4|A100|L4|T4|V100|P100|v6e-\d+|v5e-\d+)\b/i;
+  const TUNNEL_URL_GLOBAL_RE = /https:\/\/[a-z0-9-]+\.trycloudflare\.com/gi;
 
   function normModel(raw) {
     if (!raw) return "";
@@ -60,6 +62,61 @@
 
   function isSafeLowTier(raw) {
     return /^(L4|T4|V100|P100|CPU|v\de\s*TPU|v\de-\d+.*)$/i.test(normModel(raw));
+  }
+
+  function parseNumericMemoryGiB(val) {
+    const n = Number(val);
+    if (!Number.isFinite(n) || n <= 0) return 0;
+    if (n >= 1e9) return Math.round((n / 1073741824) * 10) / 10; // Bytes -> GiB
+    if (n >= 1024) return Math.round((n / 1024) * 10) / 10; // MiB -> GiB
+    if (n >= 4 && n <= 256) return Math.round(n * 10) / 10; // already GiB
+    return 0;
+  }
+
+  function extractGpuVramGiB(gpuObj) {
+    if (!gpuObj || typeof gpuObj !== "object") return 0;
+    const fields = [
+      gpuObj.memoryTotalBytes,
+      gpuObj.totalMemoryBytes,
+      gpuObj.memory_total_bytes,
+      gpuObj.memoryLimitBytes,
+      gpuObj.memoryLimit,
+      gpuObj.memoryTotal,
+      gpuObj.vramBytes,
+      gpuObj.vram,
+    ];
+    for (const f of fields) {
+      const gib = parseNumericMemoryGiB(f);
+      if (gib >= 8) return gib;
+    }
+    const name = String(gpuObj.name || "");
+    const m = name.match(/\b(96|80|48|40|24|22\.5|16|15)\s*GB\b/i);
+    if (m) return parseFloat(m[1]);
+    return 0;
+  }
+
+  function extractVramFromDomText() {
+    try {
+      const candidates = [
+        document.querySelector("colab-usage-display")?.innerText || "",
+        document.querySelector("colab-usage-display")?.shadowRoot?.textContent || "",
+        document.querySelector("colab-connect-button")?.innerText || "",
+        document.querySelector("colab-connect-button")?.shadowRoot?.textContent || "",
+        document.querySelector("colab-status-bar")?.innerText || "",
+      ];
+      for (const raw of candidates) {
+        if (!raw) continue;
+        // 匹配 "GPU RAM ... / 40.0 GB" 或 "GPU 内存 ... / 80.0 GB"
+        const mRam = raw.match(/GPU\s*(?:RAM|内存|显存)[^/\n]{0,30}\/\s*(\d+(?:\.\d+)?)\s*(?:GB|GiB)/i);
+        if (mRam) {
+          const val = parseFloat(mRam[1]);
+          if (val >= 8 && val <= 256) return val;
+        }
+        const mModel = raw.match(/A100[^0-9]{0,16}(40|80)\s*GB/i);
+        if (mModel) return parseFloat(mModel[1]);
+      }
+    } catch {}
+    return 0;
   }
 
   function safeParseColabJson(text) {
@@ -107,17 +164,27 @@
     if (/RuntimeService\/DeleteAssignment/.test(url)) {
       if (!guardActive) return null;
       const targetId = extractDeleteManagedId(body);
-      if (targetId && isHighTier(targetId)) {
-        const msg = `网络层拦截 DeleteAssignment：严禁自动删除高配卡 (${targetId})`;
-        net.deleteBlockedCount = Number(net.deleteBlockedCount || 0) + 1;
-        net.lastDeleteBlocked = { reason: msg, managedId: targetId, at: Date.now() };
-        return msg;
-      }
       const tokValid = Boolean(
         allowDeleteToken &&
           allowDeleteToken.expiresAt > Date.now() &&
           (!targetId || allowDeleteToken.managedId === targetId || allowDeleteToken.managedId === "*")
       );
+      if (targetId && isHighTier(targetId)) {
+        // 仅允许经显式核验为 40GB 残血 A100 的单次受控令牌放行，H100/G4/80GB A100 永久硬阻断
+        const isAuthorizedLowVramA100 = Boolean(
+          tokValid &&
+            allowDeleteToken.allowLowVramA100 === true &&
+            !/^gpu-(?:h100|g4)-/i.test(targetId) &&
+            (allowDeleteToken.managedId === targetId || allowDeleteToken.managedId === "*")
+        );
+        if (!isAuthorizedLowVramA100) {
+          const msg = `网络层拦截 DeleteAssignment：严禁自动删除高配卡 (${targetId})`;
+          net.deleteBlockedCount = Number(net.deleteBlockedCount || 0) + 1;
+          net.lastDeleteBlocked = { reason: msg, managedId: targetId, at: Date.now() };
+          return msg;
+        }
+        return null;
+      }
       if (!tokValid) {
         const msg = `网络层拦截未授权自动删除 (${targetId || "unknown"})`;
         net.deleteBlockedCount = Number(net.deleteBlockedCount || 0) + 1;
@@ -179,10 +246,16 @@
       } else if (/RuntimeService\/(?:CreateAssignment|GetAssignment)/.test(url)) {
         if (url.includes("CreateAssignment") && status >= 400) {
           const codeMatch = bodyText && bodyText.match(/AssignFailure[^\d]*(\d+)/i);
+          const snippet = String(bodyText || "").slice(0, 180);
+          const isRateLimit =
+            status === 429 || /rate.?limit|too.?many.?request|resource_exhausted|quota/i.test(snippet);
           net.lastAssignFail = {
             status,
             code: codeMatch ? Number(codeMatch[1]) : null,
-            snippet: String(bodyText || "").slice(0, 160),
+            isRateLimit,
+            isBadRequest: status === 400 && !codeMatch,
+            isServerErr: status >= 500,
+            snippet,
             at: Date.now(),
           };
         } else if (status === 200) {
@@ -220,8 +293,17 @@
       } else if (url.includes("/api/colab/resources") && status === 200) {
         const d = safeParseColabJson(bodyText);
         if (d && Array.isArray(d.gpus)) {
+          const gpus = d.gpus.map((g) => ({
+            name: String(g?.name || ""),
+            vramGiB: extractGpuVramGiB(g),
+            memoryTotalBytes: Number(g?.memoryTotalBytes || g?.totalMemoryBytes || 0) || 0,
+            memoryUsedBytes: Number(g?.memoryUsedBytes || g?.usedMemoryBytes || 0) || 0,
+          }));
+          const maxVramGiB = gpus.reduce((mx, g) => Math.max(mx, g.vramGiB || 0), 0);
           net.lastResources = {
-            gpuNames: d.gpus.map((g) => String(g?.name || "")).filter(Boolean),
+            gpuNames: gpus.map((g) => g.name).filter(Boolean),
+            gpus,
+            maxVramGiB,
             at: Date.now(),
           };
         }
@@ -424,7 +506,23 @@
     };
   }
 
-  async function preflightVerifySafeDelete(k, expectedLowTier, protectedModels = []) {
+  function probeGpuVramInfo() {
+    const resFresh = net.lastResources && Date.now() - net.lastResources.at < 45000 ? net.lastResources : null;
+    const resVram = resFresh ? Number(resFresh.maxVramGiB || 0) : 0;
+    const domVram = extractVramFromDomText();
+    const gpuName = resFresh?.gpuNames?.[0] || "";
+    const vramGiB = resVram > 0 ? resVram : domVram;
+    return {
+      ok: true,
+      vramGiB,
+      source: resVram > 0 ? "resources" : domVram > 0 ? "dom" : "unknown",
+      gpuName,
+      gpus: resFresh?.gpus || [],
+      at: resFresh?.at || Date.now(),
+    };
+  }
+
+  async function preflightVerifySafeDelete(k, expectedLowTier, protectedModels = [], opts = {}) {
     const signals = [];
     let curManagedId = "";
 
@@ -491,6 +589,31 @@
       if (bm) signals.push({ src: "statusBar", model: normModel(bm[1]) });
     } catch {}
 
+    // 特殊受控放行路径（仅限用户显式开启「A100 仅收 80GB」且经权威显存证实为 40GB A100，严禁放行 H100/G4/80GB A100）
+    if (opts && opts.allowLowVramA100 === true) {
+      const hasHigherTier = signals.some((s) => /^(H100|G4)$/i.test(normModel(s.model || s.id)));
+      const hasA100 = signals.some((s) => normModel(s.model || s.id) === "A100");
+      const vramProbe = probeGpuVramInfo();
+      const verifiedVram = vramProbe.vramGiB || Number(opts.observedVramGiB || 0);
+      const idSafeNotHigher = !curManagedId || !/^gpu-(?:h100|g4)-/i.test(curManagedId);
+      if (!hasHigherTier && hasA100 && idSafeNotHigher && verifiedVram >= 10 && verifiedVram < 60 && vramProbe.vramGiB >= 10 && vramProbe.vramGiB < 60) {
+        return {
+          allow: true,
+          blocked: false,
+          allowLowVramA100: true,
+          actualModel: `A100(${verifiedVram}GB)`,
+          managedId: curManagedId || "*",
+        };
+      }
+      return {
+        allow: false,
+        blocked: true,
+        actualModel: hasHigherTier ? "H100/G4" : hasA100 ? "A100" : "",
+        managedId: curManagedId,
+        reason: `硬件拦截：未能双重证实为 40GB A100 (vram=${verifiedVram || "?"}GB, id=${curManagedId || "?"})，拒绝释放`,
+      };
+    }
+
     // 硬规则 1：任何渠道一旦出现 H100 / G4 / A100 或用户本次已勾选的目标卡型（如 L4/T4），立刻熔断拦截
     const protectedSet = new Set(
       (Array.isArray(protectedModels) ? protectedModels : []).map((m) => normModel(m)).filter(Boolean)
@@ -554,6 +677,75 @@
     if (typeof c.isCode === "function") return Boolean(c.isCode());
     if (typeof c.getType === "function") return c.getType() === "code";
     return c.model?.type === "code" || c.getModel?.()?.type === "code";
+  }
+
+  function scanNotebookTunnelUrls() {
+    const urls = [];
+    const seen = new Set();
+    const pushFromText = (txt) => {
+      if (!txt || typeof txt !== "string") return;
+      const matches = txt.match(TUNNEL_URL_GLOBAL_RE);
+      if (!matches) return;
+      for (const raw of matches) {
+        const clean = raw.replace(/\/+$/, "");
+        if (!seen.has(clean)) {
+          seen.add(clean);
+          urls.push(clean);
+        } else {
+          // 保留最后一次出现的顺序（代表最新重连生成的隧道）
+          const idx = urls.indexOf(clean);
+          if (idx >= 0) {
+            urls.splice(idx, 1);
+            urls.push(clean);
+          }
+        }
+      }
+    };
+
+    try {
+      const nb = getNotebook();
+      const cells = (typeof nb?.getCells === "function" ? nb.getCells() : []) || [];
+      for (const c of cells) {
+        if (!isCodeCell(c)) continue;
+        try {
+          const outputs =
+            (typeof c.getOutputs === "function" ? c.getOutputs() : null) ||
+            c.model?.outputs ||
+            c.getModel?.()?.outputs ||
+            [];
+          if (Array.isArray(outputs)) {
+            for (const o of outputs) {
+              if (!o) continue;
+              if (typeof o.text === "string") pushFromText(o.text);
+              else if (Array.isArray(o.text)) pushFromText(o.text.join(""));
+              else if (o.data && typeof o.data === "object") {
+                for (const v of Object.values(o.data)) {
+                  if (typeof v === "string") pushFromText(v);
+                  else if (Array.isArray(v)) pushFromText(v.join(""));
+                }
+              }
+            }
+          }
+        } catch {}
+        try {
+          const el = c.element_ || c.element || null;
+          if (el) {
+            const outEl = el.querySelector?.("colab-output-area, .output_area, .output-content");
+            if (outEl) pushFromText(outEl.innerText || outEl.textContent || "");
+          }
+        } catch {}
+      }
+    } catch {}
+
+    // 补充扫描 iframe 输出区（同源或可访问输出块）
+    try {
+      document.querySelectorAll("pre, code, .output-content, .output_text").forEach((el) => {
+        if (el.closest?.("#cgg-root")) return;
+        pushFromText(el.textContent || "");
+      });
+    } catch {}
+
+    return { ok: true, urls, latest: urls.length ? urls[urls.length - 1] : "" };
   }
 
   async function execNotebookAction(mode, keepaliveCode) {
@@ -648,8 +840,8 @@
   window.__cggInspectFn = inspectColabState;
   window.__cggVerifySafeDeleteFn = preflightVerifySafeDelete;
 
-  if (!window.__cggBridgeListenersV300) {
-    window.__cggBridgeListenersV300 = true;
+  if (!window.__cggBridgeListenersV310) {
+    window.__cggBridgeListenersV310 = true;
 
     document.addEventListener("cgg:inspect", () => {
       try {
@@ -690,12 +882,19 @@
               sessions: Array.isArray(list) ? list.map((s) => mapSessionObj(s, cur, ep)) : [],
             };
           }
+        } else if (req.cmd === "probeGpuVram") {
+          out = probeGpuVramInfo();
+        } else if (req.cmd === "scanTunnelUrls") {
+          out = scanNotebookTunnelUrls();
         } else if (req.cmd === "unassignCurrent") {
           if (!k || typeof k.unassignCurrentVm !== "function") {
             out = { ok: false, error: "no_kernel_api" };
           } else {
             const verifyFn = window.__cggVerifySafeDeleteFn || preflightVerifySafeDelete;
-            const check = await verifyFn(k, req.expectedLowTier || "", req.protectedModels || []);
+            const check = await verifyFn(k, req.expectedLowTier || "", req.protectedModels || [], {
+              allowLowVramA100: req.allowLowVramA100 === true,
+              observedVramGiB: Number(req.observedVramGiB || 0),
+            });
             if (!check.allow) {
               net.deleteBlockedCount = Number(net.deleteBlockedCount || 0) + 1;
               net.lastDeleteBlocked = { reason: check.reason, managedId: check.managedId || "", at: Date.now() };
@@ -706,7 +905,11 @@
                 reason: check.reason,
               };
             } else {
-              allowDeleteToken = { managedId: check.managedId || "*", expiresAt: Date.now() + 8000 };
+              allowDeleteToken = {
+                managedId: check.managedId || "*",
+                expiresAt: Date.now() + 8000,
+                allowLowVramA100: check.allowLowVramA100 === true,
+              };
               try {
                 await k.unassignCurrentVm({ skipConfirm: true });
                 try { k.disconnect?.(true); } catch {}
@@ -731,7 +934,7 @@
         } else if (req.cmd === "runNotebook") {
           out = await execNotebookAction(String(req.mode || "all"), req.keepaliveCode || "");
         } else if (req.cmd === "scheduledShutdown" && req.confirmScheduled === true) {
-          // 仅由用户显式设定的「定时自动关卡停费」到点触发：先中断运行中单元格，再签发单次令牌安全释放当前实例
+          // 仅由用户显式设定的「定时/空闲自动关卡停费」到点触发：先中断运行中单元格，再签发单次令牌安全释放当前实例
           try {
             getNotebook()?.interruptExecution?.();
           } catch {}

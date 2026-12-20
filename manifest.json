@@ -1,18 +1,20 @@
 {
   "manifest_version": 3,
   "name": "GPU 抢卡助手 (for Google Colab)",
-  "version": "3.0.0",
-  "description": "第三代全自动工作站 (Gen 3)：一键极速启动、抢到自动运行笔记本/保活、双向智能定时（预约开抢 + 定时自动关卡停费）与五层防误删硬锁。",
+  "version": "3.1.0",
+  "description": "第三代全自动工作站 (Gen 3.1)：一键极速启动、A100 80G 显存校验、错误分级退避、孤儿卡对账、三模定时关卡停费（含空闲停卡）、自动放行 Run Anyway 与可选本地隧道热同步。",
   "permissions": ["storage", "notifications", "alarms"],
   "host_permissions": [
     "https://colab.research.google.com/*",
-    "https://api.github.com/*"
+    "https://api.github.com/*",
+    "http://127.0.0.1/*",
+    "http://localhost/*"
   ],
   "background": {
     "service_worker": "background.js"
   },
   "action": {
-    "default_title": "打开 / 显示 GPU 抢卡助手 (Gen 3 · v3.0.0)",
+    "default_title": "打开 / 显示 GPU 抢卡助手 (Gen 3 · v3.1.0)",
     "default_icon": {
       "16": "icons/icon16.png",
       "48": "icons/icon48.png",

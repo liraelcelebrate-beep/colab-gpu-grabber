@@ -1,10 +1,10 @@
-# ⚡ GPU 抢卡助手 · 第三代 | GPU Grabber Gen 3
+# ⚡ GPU 抢卡助手 · 第三代 (`v3.1.0`) | GPU Grabber Gen 3.1
 
 <p>
-  <img src="https://img.shields.io/badge/Generation-GEN%203%20%C2%B7%20v3.0.0-4f46e5?style=flat-square" alt="GEN 3 v3.0.0" />
+  <img src="https://img.shields.io/badge/Generation-GEN%203.1%20%C2%B7%20v3.1.0-4f46e5?style=flat-square" alt="GEN 3.1 v3.1.0" />
   <img src="https://img.shields.io/badge/Chrome%20%2F%20Edge-Manifest%20V3-2563eb?style=flat-square" alt="Manifest V3" />
-  <img src="https://img.shields.io/badge/One--Click-Express%20Auto--Run-059669?style=flat-square" alt="One-Click Auto-Run" />
-  <img src="https://img.shields.io/badge/Scheduler-Dual%20Smart%20Alarms-d97706?style=flat-square" alt="Dual Smart Scheduler" />
+  <img src="https://img.shields.io/badge/VRAM%20Guard-A100%2080GB%20Filter-0891b2?style=flat-square" alt="A100 80GB Filter" />
+  <img src="https://img.shields.io/badge/Scheduler-3--Mode%20Smart%20Alarms-d97706?style=flat-square" alt="3-Mode Smart Scheduler" />
   <img src="https://img.shields.io/badge/Safety-5--Layer%20Fail--Closed-dc2626?style=flat-square" alt="5-Layer Fail-Closed" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-0f172a?style=flat-square" alt="MIT License" /></a>
 </p>
@@ -13,31 +13,41 @@
 
 > 🤝 致谢 **[LINUX DO 社区 (https://linux.do/)](https://linux.do/)** 的交流与支持！
 
-> ### **[📥 点击直接下载第三代安装包 (colab-gpu-grabber-v3.0.0.zip)](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases/download/v3.0.0/colab-gpu-grabber-v3.0.0.zip)** · **[Direct Download Gen 3 (.zip)](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases/download/v3.0.0/colab-gpu-grabber-v3.0.0.zip)**
-> 下载解压后，在 Chrome 打开 `chrome://extensions`（或 Edge 打开 `edge://extensions`）→ 开启右上角「**开发者模式**」→ 点击「**加载已解压的扩展程序**」选中解压后的文件夹即可使用！（老用户直接覆盖解压后在扩展页点一下刷新按钮 `↻` 即可无损升级至第三代）
+> ### **[📥 点击直接下载最新版安装包 (colab-gpu-grabber-v3.1.0.zip)](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases/download/v3.1.0/colab-gpu-grabber-v3.1.0.zip)** · **[Direct Download Gen 3.1 (.zip)](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases/download/v3.1.0/colab-gpu-grabber-v3.1.0.zip)**
+> 下载解压后，在 Chrome 打开 `chrome://extensions`（或 Edge 打开 `edge://extensions`）→ 开启右上角「**开发者模式**」→ 点击「**加载已解压的扩展程序**」选中解压后的文件夹即可使用！（老用户直接覆盖解压后在扩展页点一下刷新按钮 `↻` 即可无损升级至 `v3.1.0`）
 
-[中文说明](#-中文说明第三代--v300) · [三代演进对比](#-三代架构演进gen-1--gen-2--gen-3) · [English (Gen 3)](#-english--generation-3-v300) · [Releases](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases)
+[中文说明](#-中文说明第三代--v310) · [v3.1.0 升级亮点](#-v310-核心升级亮点gen-31) · [三代演进对比](#-三代架构演进gen-1--gen-2--gen-31) · [English (Gen 3.1)](#-english--generation-31-v310) · [Releases](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases)
 
 ![GPU 抢卡助手第三代界面预览](assets/panel-preview.png)
 
 ---
 
-## 🇨🇳 中文说明（第三代 · `v3.0.0`）
+## 🇨🇳 中文说明（第三代 · `v3.1.0`）
 
-**第三代（Gen 3 · `v3.0.0`）** 将原本的「自动抢卡插件」全面升级为 **「预约开抢 → 极速顺位命中 → 自动运行笔记本任务 → 定时安全关卡停费」全链路无人值守算力工作站**。
+**第三代（Gen 3.1 · `v3.1.0`）** 将原本的「自动抢卡插件」全面升级为 **「预约开抢 → 极速顺位命中 → 显存校验 & 孤儿卡对账 → 自动运行笔记本（自动放行 Run Anyway） → 三模定时/空闲安全关卡停费」全链路无人值守算力工作站**。
 
-独立的 **Chrome / Edge 浏览器扩展（Manifest V3）**——**无需安装 Tampermonkey（油猴），无需手写定时脚本**。打开笔记本页面，左下角即刻浮现第三代靛蓝模块化控制台，点一下 **「⚡ 一键极速启动」** 即可全自动接管从抢卡、部署运行到按时关卡停费的完整闭环。
+独立的 **Chrome / Edge 浏览器扩展（Manifest V3）**——**无需安装 Tampermonkey（油猴），无需手写定时脚本**。打开笔记本页面，左下角即刻浮现第三代靛蓝模块化控制台，点一下 **「⚡ 一键极速启动」** 即可全自动接管从抢卡、部署运行到按时/空闲关卡停费的完整闭环。
 
-### 🧬 三代架构演进（Gen 1 → Gen 2 → Gen 3）
+### 🔥 `v3.1.0` 核心升级亮点（Gen 3.1）
+- **🎯 A100 显存下限过滤（拒收 40GB 残血卡）**：从 `/api/colab/resources` 与页面实时读取真实 GPU 显存容量，勾选 **「仅收 80GB」** 后抽到 40GB A100 将自动经受控单次令牌释放并重抢 80GB 满血卡（读不到显存时按 Fail-Closed 原则保留防误删）。
+- **🛡️ 错误分级智能退避（防风控不触发验证码）**：普通无库存 `AssignFailure [4]` 保持 `0.4m ± 20%` 极速轮询；遭遇 `HTTP 429` 限频自动指数退避（`1.5m → 3m → 6m → 8m`）；连续 15 轮全缺货自动切入低频防风控巡航。
+- **🔍 超时“迟到孤儿卡”静默对账认领**：每轮开抢前与超时切卡后自动核对活跃会话，压线分配成功的目标卡立刻认领触发成功，后台残留低配孤儿卡经五层硬锁证实后及时清理。
+- **🚀 自动放行「不受信任笔记本 · 仍然运行 (Run anyway)」**：仅在插件主动触发 `Auto-Run` 的 20 秒窗口内自动确认该弹窗（**严格跳过验证码、配额与删卡弹窗**），彻底打通新导入笔记本的无人值守冷启动。
+- **🛑 定时关卡升级三模式 + 鼠标活跃礼让**：新增 **「任务空闲(分)」** 模式（全部代码单元格空闲满设定分钟数后触发 60 秒预警并自动释卡停费）；检测页面近期有人工鼠标/键盘操作时自动礼让，不抢焦点不打断编辑。
+- **📊 CU 剩余可用小时折算 + 本地 24h/7d 命中率统计**：底栏直观展示 `≈ G4 XXh / H100 XXh` 或当前实时燃速下剩余小时数，并纯本地持久化记录各卡型 24h/7d 命中率（零联网）。
+- **🔗 可选「本地网关隧道自动热同步」（默认关闭）**：面向自建本地固定网关用户，开启后可自动捕获单元格输出的 `https://*.trycloudflare.com` 并通过后台安全推送至本机回环地址 `http://127.0.0.1:18088/_admin/endpoint`（严格限制仅 `127.0.0.1 / localhost`，默认关闭时零请求）。
+- **🧹 工程架构去重**：清理历史双份桥接副本，统一以 `MAIN` 世界 [page-bridge.js](page-bridge.js) 作为唯一权威状态与硬件守卫入口。
 
-| 维度 | 第一代 (`Gen 1 · v1.x`) | 第二代 (`Gen 2 · v2.x`) | **第三代 (`Gen 3 · v3.0.0` 当前旗舰)** |
+### 🧬 三代架构演进（Gen 1 → Gen 2 → Gen 3.1）
+
+| 维度 | 第一代 (`Gen 1 · v1.x`) | 第二代 (`Gen 2 · v2.x`) | **第三代 (`Gen 3.1 · v3.1.0` 当前旗舰)** |
 | :--- | :--- | :--- | :--- |
-| **核心定位** | 基础 DOM 自动轮询抢卡器 | `MAIN` 世界底层 RPC 防降级安全抢卡器 | **全自动无人值守算力工作站（一键启动 + 双向定时）** |
-| **启动体验** | 手动逐项调参后点击开始 | 手动选卡开抢 + 抓到弹窗置顶强提醒 | **⚡ 一键极速启动（0.4m 极速顺位 + 抢到自动跑代码）** |
-| **抢后动作** | 仅播放提示音，需人工守在电脑前点运行 | 窗口弹至最前 + 系统常驻通知 + 24h 到期续抢 | **🚀 抢到卡毫秒级自动执行 `全部运行 (Run All)` / `首格` / `自动保活格`** |
-| **定时能力** | 无定时，开抢与关卡全靠人工熬夜盯守 | 仅支持被平台 24 小时强制回收后被动续抢 | **⏰ 双向智能定时：`预约时刻自动开抢` + `按时长/到点自动关卡停费`** |
-| **防白烧保护** | 降级后断开释放 | **五层 Fail-Closed 防误删硬锁** + 零等待拦降级 | **五层防误删硬锁 + 定时关卡前 60 秒倒计时预警（一键可取消）** |
-| **交互界面** | 初代极简白底单列悬浮框 | 二代紧凑功能开关列表 | **🎨 第三代深邃靛蓝渐变工作站卡片 UI（分区清晰、状态一目了然）** |
+| **核心定位** | 基础 DOM 自动轮询抢卡器 | `MAIN` 世界底层 RPC 防降级安全抢卡器 | **全自动无人值守算力工作站（一键启动 + 三模定时 + 智能防风控）** |
+| **选卡与风控** | 固定间隔死刷，不区分 40G/80G | 0.4m 极速顺位 + 零等待拦 L4/T4 | **A100 80G 显存校验 + 错误分级指数退避 + 孤儿卡对账 + 鼠标礼让** |
+| **抢后动作** | 仅播放提示音，需人工守在电脑前点运行 | 窗口弹至最前 + 系统常驻通知 + 24h 到期续抢 | **🚀 自动执行 `Run All` / `首格` / `保活格` + 自动放行 Run Anyway + 可选本地隧道同步** |
+| **定时能力** | 无定时，开抢与关卡全靠人工熬夜盯守 | 仅支持被平台 24 小时强制回收后被动续抢 | **⏰ 预约开抢 + 🛑 三模自动停卡（满时长 / 指定时刻 / 任务空闲 N 分钟）** |
+| **防白烧保护** | 降级后断开释放 | **五层 Fail-Closed 防误删硬锁** + 零等待拦降级 | **五层防误删硬锁 + 60 秒红条/系统通知倒计时预警（一键取消）** |
+| **遥测界面** | 初代极简白底单列悬浮框 | 二代紧凑功能开关列表 | **🎨 Gen 3.1 靛蓝工作站 UI + CU 折算可用小时 + 本地 24h/7d 命中率** |
 
 ---
 
@@ -56,8 +66,8 @@
 - **⏰ 预约定时开抢**：
   - 支持指定任意目标时刻（`HH:MM`，若设定时刻已过则自动顺延至次日同一时刻），并提供 **`+30m` / `+1h`** 快捷预约胶囊按钮。
   - 状态栏实时显示 `⏰ 距开抢 HH:MM:SS` 倒计时；到达预约时刻自动唤醒页面并启动抢卡流水线（适合算力释放高峰期定时蹲卡）。
-- **🛑 定时自动关卡停费（彻底告别睡着忘关卡烧空 CU）**：
-  - 支持 **「按运行时长（`0.2 ~ 23.5` 小时）」** 与 **「按指定时刻（`HH:MM` 准点关卡）」** 两种模式；无论本次卡是刚刚抢到的，还是在已连接状态下中途勾选开启，均实时计算并显示 `🛑 距关卡 HH:MM:SS`。
+- **🛑 三模定时自动关卡停费（彻底告别睡着/跑完忘关卡烧空 CU）**：
+  - 支持 **「按运行时长（`0.2 ~ 23.5` 小时）」**、**「按指定时刻（`HH:MM` 准点关卡）」** 与 **「任务空闲（全部代码格空闲 `3 ~ 240` 分钟自动停卡）」** 三种模式；无论本次卡是刚刚抢到的，还是在已连接状态下中途勾选开启，均实时计算并显示倒计时。
   - **60 秒防误关缓冲预警**：距离自动关卡还有 60 秒时，面板弹出醒目红色预警横幅、播放双声警示音并推送带 **「🛑 取消本次定时关卡（继续使用）」** 按钮的系统常驻通知；正在忙可一键取消，无人响应则准点安全中断执行、签发单次受控硬件释放令牌执行 `unassignCurrentVm` 彻底删除运行时停止计费。
 
 #### 3. 🛡️ 五层 Fail-Closed 防误删硬锁 & 零等待防降级（安全基石）
@@ -138,9 +148,9 @@ flowchart TD
 ---
 
 ### 📦 安装与升级方法（30 秒）
-1. 点击下载 **[📥 colab-gpu-grabber-v3.0.0.zip](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases/download/v3.0.0/colab-gpu-grabber-v3.0.0.zip)** 并解压到本地任意固定目录。
+1. 点击下载 **[📥 colab-gpu-grabber-v3.1.0.zip](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases/download/v3.1.0/colab-gpu-grabber-v3.1.0.zip)** 并解压到本地任意固定目录。
 2. Chrome 地址栏输入 `chrome://extensions`（Edge 输入 `edge://extensions`），开启右上角 **开发者模式**。
-3. 点击左上角 **加载已解压的扩展程序**，选中解压后的文件夹即可（从 `v2.x` 升级的用户直接覆盖文件后在扩展卡片点击刷新图标 `↻`，再刷新笔记本网页即可看到 `GEN 3 · v3.0.0` 标识）。
+3. 点击左上角 **加载已解压的扩展程序**，选中解压后的文件夹即可（从旧版升级的用户直接覆盖文件后在扩展卡片点击刷新图标 `↻`，再刷新笔记本网页即可看到 `GEN 3.1 · v3.1.0` 标识）。
 
 ### 🚀 第三代典型使用场景
 - **场景 A：一键全自动部署大模型 / 跑训练**
@@ -172,57 +182,21 @@ flowchart TD
 
 ---
 
-## 🌐 English — Generation 3 (`v3.0.0`)
+## 🌐 English — Generation 3.1 (`v3.1.0`)
 
-**Generation 3 (`GEN 3 · v3.0.0`)** evolves this Manifest V3 Chrome / Edge extension from a smart GPU grabber into a **complete unattended GPU workstation**: **Scheduled Auto-Start → 0.4m Turbo Sequential Grabbing → Automatic Notebook Execution (`Run All` / First Cell / Keep-Alive) → Scheduled Safe Auto-Shutdown & Billing Cutoff**.
+**Generation 3.1 (`GEN 3.1 · v3.1.0`)** upgrades this Manifest V3 Chrome / Edge extension with **A100 80GB VRAM filtering, Smart Pacer graded error backoff, late orphan-assignment reconciliation, automatic untrusted-notebook ("Run anyway") confirmation, 3-mode auto-shutdown (Duration / Clock / Task-Idle), user-activity yield, CU remaining-hours & 24h/7d hit-rate telemetry, and optional local-loopback (`127.0.0.1`) tunnel URL hot-sync**.
 
-### 🧬 Evolution Across 3 Generations
-
-| Capability | Gen 1 (`v1.x`) | Gen 2 (`v2.x`) | **Gen 3 (`v3.0.0` · Latest)** |
-| :--- | :--- | :--- | :--- |
-| **Core Architecture** | DOM menu polling & reload loop | `MAIN`-world RPC guard + 5-layer Fail-Closed hardware lock | **Full Unattended Workstation (One-Click Express + Dual Smart Scheduler)** |
-| **Launch Workflow** | Manual parameter setup | Manual Start + Pop-to-front window alert | **⚡ One-Click Express Launch (auto high-tier turbo + auto-run code)** |
-| **Post-Grab Action** | Audio chime only | Window pop-to-front + sticky alert + 24h expiry re-grab | **🚀 Auto-execute `Run All`, `First Code Cell`, or `Keep-Alive Cell`** |
-| **Scheduling** | None | Passive 24h expiry re-grab only | **⏰ Dual Smart Scheduler: `Scheduled Start` + `Scheduled Auto-Shutdown`** |
-| **Billing Safety** | Basic downgrade disconnect | 5-layer `DeleteAssignment` token lock + 0-wait fallback block | **5-Layer Hardware Lock + 60s Pre-Shutdown Warning Banner & Cancel Button** |
-| **UI Design** | Basic white floating box | Compact v2 control list | **🎨 Gen-3 Deep-Indigo Modular Workstation UI** |
-
-### ✨ Key Generation 3 Features
-- **⚡ One-Click Express Launch & Auto-Run Engine**: Click **`⚡ 一键极速启动`** at the top of the panel to apply optimal high-tier turbo settings (`H100 + G4 96G + A100 Dual-RAM`, `0.4 min` interval) and automatically trigger **`Run All`**, **`First Code Cell`**, or an idempotent **`Keep-Alive Cell`** the moment your target GPU kernel is ready (plus an instant **`▶️ Run Now`** trigger anytime).
-- **⏰ Dual-Direction Smart Scheduler (`chrome.alarms` + `Web Worker`)**:
-  - **Scheduled Auto-Start (`⏰ 预约开抢`)**: Pick any `HH:MM` clock target or `+30m` / `+1h` quick chips with a live countdown; wakes the tab and starts grabbing right on schedule.
-  - **Scheduled Auto-Shutdown (`🛑 定时关卡`)**: Automatically disconnects and deletes the runtime after `0.2–23.5` hours or at a specific `HH:MM` clock time so you never burn Compute Units overnight. Includes a **60-second visual & OS notification countdown** with a one-click **Cancel** button before issuing the single-use `DeleteAssignment` release token.
-- **🛡️ 5-Layer Fail-Closed Hardware Guard & Strict Manual Discipline**: Retains the battle-tested 5-layer `DeleteAssignment` hardware lock, zero-wait unselected `L4/T4` downgrade interception, live CU balance/burn telemetry, `Screen WakeLock`, and strict manual-only startup (never silently resumes grabbing on browser restart unless you explicitly armed a future schedule).
-
-### 🏗️ Gen-3 End-to-End Automated Workflow
-```mermaid
-flowchart TD
-    START(["Click ⚡ One-Click Express Launch or Arm ⏰ Scheduled Start"]) --> ALARM{"Scheduled for later?"}
-    ALARM -->|"Yes"| COUNTDOWN["chrome.alarms + Worker countdown until target HH:MM"]
-    COUNTDOWN --> CHECK
-    ALARM -->|"No"| CHECK["Pre-flight Kernel check for existing active GPUs"]
-
-    CHECK -->|"Active high-tier GPU found"| PAUSE(["Pause safely & notify user"])
-    CHECK -->|"Clear"| GRAB["Sequential rotation: H100 → G4 (96G) → A100 (Std + High RAM)"]
-
-    GRAB --> VERIFY{"5-Layer Hardware Verification"}
-    VERIFY -->|"AssignFailure [4] (No stock)"| NEXT["1.2s fast-switch next tier / 0.4m±20% round cooldown"]
-    NEXT --> GRAB
-    VERIFY -->|"Unselected fallback"| DROP["Single-use token release (0 wasted CUs)"]
-    DROP --> NEXT
-
-    VERIFY -->|"✅ Target GPU Matched"| MATCH["Pop window to front + Chime + Stop other grabbing tabs"]
-    MATCH --> AUTORUN["Auto-run Notebook (Run All / First Cell / Keep-Alive) when Kernel ready"]
-    AUTORUN --> WATCH["Idle Watch + Live CU Telemetry + Auto-Shutdown Countdown"]
-
-    WATCH --> STOP_WARN{"60s before Scheduled Auto-Shutdown?"}
-    STOP_WARN -->|"Yes"| BANNER["60s Warning Banner + OS Notification with One-Click Cancel"]
-    BANNER -->|"Cancelled by user"| WATCH
-    BANNER -->|"Timer reaches 00:00"| UNASSIGN(["Interrupt cells → Controlled unassignCurrentVm → Billing stopped"])
-```
+### ✨ What's New in `v3.1.0`
+- **🎯 A100 80GB Minimum VRAM Filter**: Reads real GPU VRAM from `/api/colab/resources` and runtime UI; optionally rejects 40GB A100s via single-use controlled release tokens and retries for 80GB (Fail-Closed: keeps the A100 if VRAM cannot be verified).
+- **🛡️ Smart Pacer Graded Backoff**: Keeps `0.4m ± 20%` turbo pace on normal `AssignFailure [4]` stockouts, applies exponential backoff (`1.5m → 3m → 6m → 8m`) on `HTTP 429` rate limits, and enters low-frequency anti-CAPTCHA cruise after 15 consecutive empty rounds.
+- **🔍 Orphan Assignment Reconciliation**: Silently checks `listNotebookSessions` before rounds and after timeouts to claim late-arriving target GPUs or clean up stray low-tier sessions.
+- **🚀 Auto-Confirm "Run anyway" Modal**: Automatically clicks Colab's untrusted-notebook confirmation dialog only during the 20s window right after plugin-triggered Auto-Run (strictly skips CAPTCHA, quota, and delete prompts).
+- **🛑 3-Mode Auto-Shutdown + Mouse/Keyboard Yield**: Adds **Task-Idle Auto-Shutdown** (shuts down with 60s warning after all code cells stay idle for N minutes) and pauses menu switching when user mouse/keyboard activity is detected.
+- **📊 CU Hours Estimate & Local 24h/7d Hit-Rate Stats**: Shows estimated remaining GPU hours in the telemetry bar and tracks 24h/7d hit rates purely in local storage (zero external telemetry).
+- **🔗 Optional Local Gateway Tunnel Hot-Sync (OFF by default)**: When enabled, captures `https://*.trycloudflare.com` URLs from notebook outputs and pushes them strictly to local loopback (`http://127.0.0.1:*` / `http://localhost:*`).
 
 ### 📦 Installation (30 Seconds)
-1. Download **[colab-gpu-grabber-v3.0.0.zip](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases/download/v3.0.0/colab-gpu-grabber-v3.0.0.zip)** and extract it.
+1. Download **[colab-gpu-grabber-v3.1.0.zip](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases/download/v3.1.0/colab-gpu-grabber-v3.1.0.zip)** and extract it.
 2. Open `chrome://extensions` (or `edge://extensions`) and enable **Developer mode**.
 3. Click **Load unpacked** and select the extracted folder.
 

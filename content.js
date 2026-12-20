@@ -1,12 +1,14 @@
-// GPU 抢卡助手 (for Google Colab) v3.0.0 [GEN 3 · 第三代全自动工作站]
-// v3.0.0 核心跨代升级：
-// 1) ⚡ 一键极速启动引擎：单键应用最优高配策略开抢，并在命中目标 GPU 后自动拉起笔记本任务（全部运行 / 首格部署 / 自动注入防闲置保活）；
-// 2) ⏰ 双向智能定时中心：支持「预约时刻/倒计时自动开抢」与「按运行时长/指定时刻自动安全关卡停费（含 60s 防误关预警与一键取消）」，配合 MV3 chrome.alarms 精准唤醒；
-// 3) 🎨 第三代模块化工作站 UI：全新深邃流光顶栏、实时双倒计时徽章、紧凑分区卡片与纯手动按需触发机制；
-// 4) 🛡️ 完整继承五层 Fail-Closed 硬件防误删硬锁、防 L4/T4 静默降级、Web Worker 防节流与 Screen WakeLock 防休眠。
+// GPU 抢卡助手 (for Google Colab) v3.1.0 [GEN 3.1 · 第三代全自动工作站]
+// v3.1.0 核心升级：
+// 1) 🎯 A100 显存下限过滤（可选仅收 80GB，拒收 40GB 残血卡，走五层硬锁受控令牌释放重抢）；
+// 2) 🛡️ 错误分级智能退避（AssignFailure 保持极速，HTTP 429 指数退避，长空窗自动巡航防风控）；
+// 3) 🔍 超时“迟到孤儿卡”静默对账认领（防漏领已中标卡或后台残留低配卡白扣 CU）；
+// 4) 🚀 自动放行「不受信任笔记本 · 仍然运行 (Run anyway)」弹窗（仅限自动执行窗口，严绕验证码/配额/删卡框）；
+// 5) 🛑 三模定时关卡停费（按时长 / 指定时刻 / 任务跑完空闲 N 分钟自动停卡，均带 60s 预警与一键取消）+ 鼠标活跃礼让；
+// 6) 📊 剩余 CU 可用小时折算 + 本地 24h/7d 命中率统计 + 可选本地网关 trycloudflare.com 隧道自动热同步（默认关闭）。
 (() => {
   "use strict";
-  const CURRENT_VER = "3.0.0";
+  const CURRENT_VER = "3.1.0";
   if (window.top !== window) return;
   if (window.__colabGpuGrabberVer === CURRENT_VER) return;
   if (window.__cggTimerId) {
@@ -21,6 +23,10 @@
     try { window.__cggReleaseWakeLock(); } catch {}
     window.__cggReleaseWakeLock = null;
   }
+  if (window.__cggActivityCleanup) {
+    try { window.__cggActivityCleanup(); } catch {}
+    window.__cggActivityCleanup = null;
+  }
   const oldRoot = document.getElementById("cgg-root");
   if (oldRoot) oldRoot.remove();
   window.__colabGpuGrabberV1 = true;
@@ -29,398 +35,16 @@
   const IS_EXT = typeof chrome !== "undefined" && Boolean(chrome?.runtime?.id);
   const SESSION_KEY = "cgg_tab_state_v1";
   const LOCAL_PREF_KEY = "cgg_prefs_v1";
+  const HISTORY_KEY = "cgg_history_v1";
   const VM_BIRTH_KEY = "cgg_vm_birth_v1";
   const GITHUB_LATEST_API = "https://api.github.com/repos/liraelcelebrate-beep/colab-gpu-grabber/releases/latest";
 
-  // 独立注入模式（如未先单独加载 page-bridge.js）自动补齐与 page-bridge v2.2.0 等价的硬件守卫
-  if (!IS_EXT && window.__cggMainBridgeVer !== CURRENT_VER) {
-    window.__cggMainBridgeV11 = true;
-    window.__cggMainBridgeVer = CURRENT_VER;
-    const net = (window.__cggNet = window.__cggNet || {});
-    net.userInfo = net.userInfo ?? null;
-    net.assignments = net.assignments ?? null;
-    net.lastAssignFail = net.lastAssignFail ?? null;
-    net.lastAssignOk = net.lastAssignOk ?? null;
-    net.lastHighTierAssign = net.lastHighTierAssign ?? null;
-    net.lastResources = net.lastResources ?? null;
-    net.blockedCount = Number(net.blockedCount || 0);
-    net.lastBlocked = net.lastBlocked ?? null;
-    net.deleteBlockedCount = Number(net.deleteBlockedCount || 0);
-    net.lastDeleteBlocked = net.lastDeleteBlocked ?? null;
-
-    const guard = (window.__cggGuard = window.__cggGuard || {});
-    guard.mode = guard.mode || "off";
-    guard.allowedModel = guard.allowedModel || "";
-    guard.allowedShape = Number(guard.allowedShape || 0);
-    guard.at = Number(guard.at || 0);
-
-    let allowDeleteToken = null;
-    const FB_HIGH_RE = /\b(H100|RTX\s*PRO\s*6000|G4|A100)\b|gpu-(?:h100|g4|a100)-/i;
-    const FB_KNOWN_RE = /\b(H100|RTX\s*PRO\s*6000|G4|A100|L4|T4|V100|P100|v6e-\d+|v5e-\d+)\b/i;
-    const fbNorm = (raw) => {
-      if (!raw) return "";
-      const s = String(raw).trim();
-      if (/H100|^gpu-h100-/i.test(s)) return "H100";
-      if (/\bG4\b|RTX\s*PRO\s*6000|^gpu-g4-/i.test(s)) return "G4";
-      if (/A100|^gpu-a100-/i.test(s)) return "A100";
-      if (/\bL4\b|^gpu-l4-/i.test(s)) return "L4";
-      if (/\bT4\b|^gpu-t4-/i.test(s)) return "T4";
-      if (/V100|^gpu-v100-/i.test(s)) return "V100";
-      if (/P100|^gpu-p100-/i.test(s)) return "P100";
-      if (/v6e/i.test(s)) return "v6e TPU";
-      if (/v5e/i.test(s)) return "v5e TPU";
-      if (/^CPU$|^cpu-/i.test(s)) return "CPU";
-      const m = s.match(/^(?:gpu|tpu)-([a-z0-9]+)-/i);
-      return m ? fbNorm(m[1]) : s;
-    };
-    const fbIsHigh = (raw) => Boolean(raw) && (/^(H100|G4|A100)$/i.test(fbNorm(raw)) || FB_HIGH_RE.test(String(raw)));
-    const fbIsLow = (raw) => /^(L4|T4|V100|P100|CPU|v\de\s*TPU|v\de-\d+.*)$/i.test(fbNorm(raw));
-
-    const parseColab = (txt) => {
-      if (!txt) return null;
-      const c = txt.replace(/^\)\]\}'\s*\n?/, "").trim();
-      if (!c.startsWith("[") && !c.startsWith("{")) return null;
-      try { return JSON.parse(c); } catch { return null; }
-    };
-    const extractDeleteId = (body) => {
-      if (typeof body !== "string") return "";
-      try {
-        const d = JSON.parse(body.trim());
-        if (Array.isArray(d) && typeof d[0] === "string") return d[0];
-      } catch {}
-      const m = body.match(/((?:gpu|tpu|cpu)-[a-z0-9-]+)/i);
-      return m ? m[1] : "";
-    };
-    const shouldBlock = (url, body) => {
-      if (!url) return null;
-      const g = window.__cggGuard;
-      const guardActive = Boolean(g && g.mode !== "off" && (!g.at || Date.now() - g.at <= 600000));
-      if (/RuntimeService\/DeleteAssignment/.test(url)) {
-        if (!guardActive) return null;
-        const targetId = extractDeleteId(body);
-        if (targetId && fbIsHigh(targetId)) {
-          const msg = `网络层拦截 DeleteAssignment：严禁自动删除高配卡 (${targetId})`;
-          net.deleteBlockedCount = Number(net.deleteBlockedCount || 0) + 1;
-          net.lastDeleteBlocked = { reason: msg, managedId: targetId, at: Date.now() };
-          return msg;
-        }
-        const tokValid = Boolean(
-          allowDeleteToken &&
-            allowDeleteToken.expiresAt > Date.now() &&
-            (!targetId || allowDeleteToken.managedId === targetId || allowDeleteToken.managedId === "*")
-        );
-        if (!tokValid) {
-          const msg = `网络层拦截未授权自动删除 (${targetId || "unknown"})`;
-          net.deleteBlockedCount = Number(net.deleteBlockedCount || 0) + 1;
-          net.lastDeleteBlocked = { reason: msg, managedId: targetId, at: Date.now() };
-          return msg;
-        }
-        return null;
-      }
-      if (!/RuntimeService\/(?:CreateAssignment|GetAssignment)/.test(url)) return null;
-      if (!guardActive) return null;
-      if (typeof body !== "string" || !body.trim().startsWith("[")) return null;
-      try {
-        const d = JSON.parse(body);
-        if (!Array.isArray(d) || d.length < 7) return null;
-        const variant = Number(d[5] || 0);
-        const model = String(d[6] || "").toUpperCase();
-        const shape = Number(d[7] || 0);
-        if (g.mode === "cooldown") return `冷却期阻止后台重试 (${model || "variant:" + variant})`;
-        if (g.mode === "grab" && g.allowedModel) {
-          const want = String(g.allowedModel).toUpperCase();
-          if (variant !== 1 || model !== want) return `拦截降级回退请求 (${model || "TPU/CPU"} != ${want})`;
-          if (g.allowedShape && shape && shape !== g.allowedShape) return `拦截规格不符 (${model} shape=${shape})`;
-        }
-      } catch {}
-      return null;
-    };
-    const observe = (url, status, body) => {
-      if (!url) return;
-      try {
-        if (url.includes("UserInfoService/GetUserInfo") && status === 200) {
-          const d = parseColab(body);
-          if (Array.isArray(d)) {
-            const g = Array.isArray(d[2]) ? d[2].find((x) => Array.isArray(x) && x[0] === 1 && Array.isArray(x[1])) : null;
-            net.userInfo = {
-              cu: typeof d[1] === "number" ? d[1] : null,
-              unlockedGpus: g ? g[1].map(String) : [],
-              burnRate: typeof d[4] === "number" ? d[4] : 0,
-              activeCount: typeof d[5] === "number" ? d[5] : 0,
-              at: Date.now(),
-            };
-          }
-        } else if (url.includes("RuntimeService/ListAssignments") && status === 200) {
-          const d = parseColab(body);
-          const list = Array.isArray(d) && Array.isArray(d[0]) ? d[0] : [];
-          net.assignments = list
-            .filter((a) => Array.isArray(a) && typeof a[0] === "string")
-            .map((a) => {
-              const managedId = String(a[0]);
-              return { managedId, model: fbNorm(String(a[3] || "")) || fbNorm(managedId), shape: /-hm-/i.test(managedId) || a[2] === 2 ? "hm" : "s" };
-            });
-        } else if (/RuntimeService\/(?:CreateAssignment|GetAssignment)/.test(url)) {
-          if (url.includes("CreateAssignment") && status >= 400) {
-            const m = body && body.match(/AssignFailure[^\d]*(\d+)/i);
-            net.lastAssignFail = { status, code: m ? Number(m[1]) : null, snippet: String(body || "").slice(0, 160), at: Date.now() };
-          } else if (status === 200) {
-            const d = parseColab(body);
-            const row = Array.isArray(d) ? (Array.isArray(d[0]) ? d[0] : d) : null;
-            let entry = null;
-            if (row && typeof row[0] === "string") {
-              const managedId = String(row[0]);
-              entry = {
-                managedId,
-                variant: Number(row[1] || 0),
-                shape: /-hm-/i.test(managedId) || Number(row[2] || 0) === 2 ? "hm" : "s",
-                model: fbNorm(String(row[3] || "")) || fbNorm(managedId),
-                at: Date.now(),
-              };
-            } else {
-              const idMatch = body && body.match(/(?:gpu|tpu)-[a-z0-9-]+/i);
-              if (idMatch) entry = { managedId: idMatch[0], model: fbNorm(idMatch[0]), shape: /-hm-/i.test(idMatch[0]) ? "hm" : "s", at: Date.now() };
-            }
-            if (entry) {
-              net.lastAssignOk = entry;
-              if (fbIsHigh(entry.model) || fbIsHigh(entry.managedId)) net.lastHighTierAssign = { ...entry };
-            }
-          }
-        } else if (url.includes("/api/colab/resources") && status === 200) {
-          const d = parseColab(body);
-          if (d && Array.isArray(d.gpus)) {
-            net.lastResources = { gpuNames: d.gpus.map((g) => String(g?.name || "")).filter(Boolean), at: Date.now() };
-          }
-        }
-      } catch {}
-    };
-    if (!window.__cggOrigFetch && typeof window.fetch === "function") window.__cggOrigFetch = window.fetch;
-    if (!window.__cggOrigXhrOpen) {
-      window.__cggOrigXhrOpen = XMLHttpRequest.prototype.open;
-      window.__cggOrigXhrSend = XMLHttpRequest.prototype.send;
-    }
-    const OBSERVE_RE = /UserInfoService\/GetUserInfo|RuntimeService\/(?:ListAssignments|CreateAssignment|GetAssignment)|\/api\/colab\/resources/;
-    if (typeof window.__cggOrigFetch === "function") {
-      const oFetch = window.__cggOrigFetch;
-      window.fetch = function (...args) {
-        const req = args[0];
-        const u = typeof req === "string" ? req : req?.url || "";
-        const init = args[1] || {};
-        const r = shouldBlock(u, init.body);
-        if (r) {
-          net.blockedCount = Number(net.blockedCount || 0) + 1;
-          net.lastBlocked = { reason: r, at: Date.now() };
-          return Promise.reject(new DOMException(r, "AbortError"));
-        }
-        const p = oFetch.apply(this, args);
-        if (u && OBSERVE_RE.test(u)) {
-          p.then((res) => { try { res.clone().text().then((t) => observe(u, res.status, t)).catch(() => {}); } catch {} }).catch(() => {});
-        }
-        return p;
-      };
-    }
-    const oOpen = window.__cggOrigXhrOpen;
-    const oSend = window.__cggOrigXhrSend;
-    XMLHttpRequest.prototype.open = function (m, u, ...rest) {
-      this.__cggUrl = typeof u === "string" ? u : "";
-      return oOpen.call(this, m, u, ...rest);
-    };
-    XMLHttpRequest.prototype.send = function (body, ...rest) {
-      const r = shouldBlock(this.__cggUrl, body);
-      if (r) {
-        net.blockedCount = Number(net.blockedCount || 0) + 1;
-        net.lastBlocked = { reason: r, at: Date.now() };
-        const self = this;
-        try {
-          Object.defineProperty(self, "readyState", { configurable: true, get: () => 4 });
-          Object.defineProperty(self, "status", { configurable: true, get: () => 0 });
-          Object.defineProperty(self, "statusText", { configurable: true, get: () => "" });
-          Object.defineProperty(self, "responseText", { configurable: true, get: () => "" });
-          Object.defineProperty(self, "response", { configurable: true, get: () => "" });
-        } catch {}
-        setTimeout(() => {
-          try { self.dispatchEvent(new Event("readystatechange")); } catch {}
-          try { self.dispatchEvent(new ProgressEvent("error")); } catch {}
-          try { self.dispatchEvent(new ProgressEvent("loadend")); } catch {}
-        }, 0);
-        return;
-      }
-      if (this.__cggUrl && OBSERVE_RE.test(this.__cggUrl)) {
-        this.addEventListener("load", () => { try { observe(this.__cggUrl, this.status, typeof this.responseText === "string" ? this.responseText : ""); } catch {} });
-      }
-      return oSend.call(this, body, ...rest);
-    };
-    if (!window.__cggBridgeListenersV300) {
-      window.__cggBridgeListenersV300 = true;
-      document.addEventListener("cgg:set-guard", () => {
-        try {
-          const next = JSON.parse(document.documentElement.getAttribute("data-cgg-guard") || "{}");
-          guard.mode = next.mode || "off";
-          guard.allowedModel = next.allowedModel || "";
-          guard.allowedShape = Number(next.allowedShape || 0);
-          guard.at = Date.now();
-        } catch {}
-      });
-      document.addEventListener("cgg:action", async () => {
-        let out = { ok: false, error: "unknown" };
-        try {
-          const req = JSON.parse(document.documentElement.getAttribute("data-cgg-action") || "{}");
-          const k = document.querySelector("colab-connect-button")?.notebook?.getKernel?.() || null;
-          if (req.cmd === "listSessions") {
-            if (!k?.listNotebookSessions) out = { ok: false, error: "no_kernel_api" };
-            else {
-              const list = await k.listNotebookSessions();
-              const cur = k.getCurrentSession ? k.getCurrentSession() : null;
-              let ep = null;
-              try { ep = k.getEndpoint?.() || null; } catch {}
-              out = {
-                ok: true,
-                sessions: (Array.isArray(list) ? list : []).map((s) => {
-                  const tun = s?.tunnelEndpoint || {};
-                  const acc = s?.accelerator && typeof s.accelerator === "object" ? s.accelerator : {};
-                  const epId = ep?.managedId || cur?.tunnelEndpoint?.managedId || "";
-                  return {
-                    title: String(s?.title || ""),
-                    model: String(tun.acceleratorModel || acc.model || ""),
-                    accel: String(tun.accelerator || acc.display_name || acc.name || ""),
-                    shape: String(tun.shape || ""),
-                    managedId: String(tun.managedId || ""),
-                    isCurrent: Boolean((epId && tun.managedId && epId === tun.managedId) || (cur && ((s.equals && s.equals(cur)) || (s.sessionId && cur.sessionId === s.sessionId)))),
-                  };
-                }),
-              };
-            }
-          } else if (req.cmd === "unassignCurrent") {
-            if (!k?.unassignCurrentVm) out = { ok: false, error: "no_kernel_api" };
-            else {
-              const signals = [];
-              let curId = "";
-              let ep = null;
-              try { ep = k.getEndpoint?.() || null; } catch {}
-              if (ep && (ep.acceleratorModel || ep.managedId)) {
-                curId = String(ep.managedId || "");
-                signals.push({ src: "endpoint", model: fbNorm(ep.acceleratorModel || curId), id: curId });
-              }
-              if (typeof k.listNotebookSessions === "function") {
-                try {
-                  const list = await k.listNotebookSessions();
-                  const cur = k.getCurrentSession ? k.getCurrentSession() : null;
-                  const rows = (Array.isArray(list) ? list : []).map((s) => ({
-                    tun: s?.tunnelEndpoint || {},
-                    isCur: Boolean((curId && s?.tunnelEndpoint?.managedId === curId) || (cur && s.equals?.(cur))),
-                  }));
-                  const hit = rows.find((r) => r.isCur) || (rows.length === 1 ? rows[0] : null);
-                  if (hit) {
-                    const mId = String(hit.tun.managedId || "");
-                    if (mId && !curId) curId = mId;
-                    signals.push({ src: "listSessions", model: fbNorm(hit.tun.acceleratorModel || mId || hit.tun.accelerator), id: mId });
-                  }
-                } catch {}
-              }
-              if (net.lastResources && Date.now() - net.lastResources.at < 25000 && net.lastResources.gpuNames?.length) {
-                signals.push({ src: "resources", model: fbNorm(net.lastResources.gpuNames[0]) });
-              }
-              if (net.lastAssignOk && Date.now() - net.lastAssignOk.at < 60000 && (!curId || !net.lastAssignOk.managedId || curId === net.lastAssignOk.managedId)) {
-                signals.push({ src: "lastAssignOk", model: fbNorm(net.lastAssignOk.model || net.lastAssignOk.managedId), id: net.lastAssignOk.managedId || "" });
-              }
-              if (net.lastHighTierAssign && Date.now() - net.lastHighTierAssign.at < 45000 && (!curId || !net.lastHighTierAssign.managedId || curId === net.lastHighTierAssign.managedId)) {
-                signals.push({ src: "highTierAssign", model: fbNorm(net.lastHighTierAssign.model || net.lastHighTierAssign.managedId), id: net.lastHighTierAssign.managedId || "" });
-              }
-              try {
-                const bm = (document.querySelector("colab-status-bar")?.innerText || "").match(FB_KNOWN_RE);
-                if (bm) signals.push({ src: "statusBar", model: fbNorm(bm[1]) });
-              } catch {}
-              const protSet = new Set((Array.isArray(req.protectedModels) ? req.protectedModels : []).map((m) => fbNorm(m)).filter(Boolean));
-              const highHit = signals.find((s) => fbIsHigh(s.model) || fbIsHigh(s.id) || (s.model && protSet.has(fbNorm(s.model))));
-              const lowHit = signals.find((s) => fbIsLow(s.model));
-              if (highHit || !lowHit) {
-                const reason = highHit
-                  ? `硬件拦截 [${highHit.src}]：当前为受保护目标卡 ${fbNorm(highHit.model || highHit.id)}，严禁自动删除`
-                  : "硬件拦截：未获得权威低配卡确认，拒绝盲删";
-                net.deleteBlockedCount = Number(net.deleteBlockedCount || 0) + 1;
-                net.lastDeleteBlocked = { reason, managedId: curId || "", at: Date.now() };
-                out = { ok: false, blocked: true, actualModel: highHit ? fbNorm(highHit.model || highHit.id) : "", reason };
-              } else {
-                allowDeleteToken = { managedId: curId || "*", expiresAt: Date.now() + 8000 };
-                try {
-                  await k.unassignCurrentVm({ skipConfirm: true });
-                  try { k.disconnect?.(true); } catch {}
-                  try { k.setState?.("connect"); } catch {}
-                  out = { ok: true, releasedModel: lowHit.model, managedId: curId };
-                } finally {
-                  allowDeleteToken = null;
-                }
-              }
-            }
-          } else if (req.cmd === "abortConnecting") {
-            if (k) {
-              try { k.disconnect?.(true); } catch {}
-              try { k.setState?.("connect"); } catch {}
-            }
-            out = { ok: true, kernelState: k?.getState ? String(k.getState()) : "" };
-          } else if (req.cmd === "notebookBusy") {
-            const nb = window.colab?.global?.notebook || document.querySelector("colab-connect-button")?.notebook || null;
-            const cells = (nb?.getCells?.() || []).filter((c) => (typeof c?.isCode === "function" ? c.isCode() : c?.getType?.() === "code"));
-            const busy = cells.some((c) => Boolean(c.isRunning?.() || c.isExecuting?.()));
-            out = { ok: true, busy, codeCells: cells.length };
-          } else if (req.cmd === "runNotebook") {
-            const nb = window.colab?.global?.notebook || document.querySelector("colab-connect-button")?.notebook || null;
-            const cells = (nb?.getCells?.() || []).filter((c) => (typeof c?.isCode === "function" ? c.isCode() : c?.getType?.() === "code"));
-            const runCell = (c) => {
-              if (!c) return false;
-              if (typeof nb?.runCell === "function") { nb.runCell(c); return true; }
-              if (typeof c.run === "function") { c.run(); return true; }
-              const btn = (c.element_ || c.element)?.querySelector?.("colab-run-button");
-              if (btn) { (btn.shadowRoot?.querySelector("button") || btn).click(); return true; }
-              return false;
-            };
-            const mode = String(req.mode || "all");
-            if (mode === "all") {
-              if (typeof nb?.runAll === "function") { nb.runAll(); out = { ok: true, mode: "all", count: cells.length || 1 }; }
-              else if (document.querySelector("#runtime-run-all")) { document.querySelector("#runtime-run-all").click(); out = { ok: true, mode: "all", count: cells.length || 1 }; }
-              else { let ran = 0; for (const c of cells) if (runCell(c)) ran++; out = ran ? { ok: true, mode: "all", count: ran } : { ok: false, error: "no_runnable_cells" }; }
-            } else if (mode === "first") {
-              out = cells.length && runCell(cells[0]) ? { ok: true, mode: "first", count: 1 } : { ok: false, error: "no_code_cell" };
-            } else if (mode === "keepalive") {
-              const snippet = String(req.keepaliveCode || "").trim();
-              let target = cells.find((c) => String(c.getText?.() || "").includes("[CGG-AUTO-KEEPALIVE]"));
-              if (!target && nb) {
-                try { target = nb.insertCell?.(0, { type: "code" }) || nb.addCell?.("code", 0); } catch {}
-                if (target && typeof target.setText === "function") target.setText(snippet);
-              }
-              out = target && runCell(target) ? { ok: true, mode: "keepalive", count: 1 } : { ok: false, error: "keepalive_inject_failed" };
-            }
-          } else if (req.cmd === "scheduledShutdown" && req.confirmScheduled === true) {
-            try { (window.colab?.global?.notebook)?.interruptExecution?.(); } catch {}
-            if (!k?.unassignCurrentVm) out = { ok: false, error: "no_kernel_api" };
-            else {
-              let curId = "";
-              try { curId = String(k.getEndpoint?.()?.managedId || ""); } catch {}
-              guard.mode = "off";
-              allowDeleteToken = { managedId: curId || "*", expiresAt: Date.now() + 10000 };
-              try {
-                await k.unassignCurrentVm({ skipConfirm: true });
-                try { k.disconnect?.(true); } catch {}
-                try { k.setState?.("connect"); } catch {}
-                out = { ok: true, releasedManagedId: curId };
-              } finally {
-                allowDeleteToken = null;
-              }
-            }
-          }
-        } catch (e) {
-          out = { ok: false, error: e?.message || String(e) };
-        }
-        try {
-          document.documentElement.setAttribute("data-cgg-action-res", JSON.stringify(out));
-          document.dispatchEvent(new CustomEvent("cgg:action-done"));
-        } catch {}
-      });
-    }
-  }
+  // 由 manifest.json 在 document_start (world: MAIN) 唯一注入 page-bridge.js，避免双份桥接副本维护漂移
 
   const PREF_DEFAULTS = {
     rotation: ["H100", "G4", "A100"], // 默认只勾 H100/G4/A100；L4/T4 可按需手动勾选
     a100Shape: "both", // "both" | "s" | "hm"
+    a100Min80GB: false, // 可选：A100 仅接受 80GB，拒收 40GB 残血卡
     intervalMin: 0.5,
     maxAttempts: 0,
     waitSec: 55,
@@ -428,13 +52,17 @@
     schedStartEnabled: false,
     schedStartTime: "07:30",
     autoStopEnabled: false,
-    autoStopMode: "duration", // "duration" | "clock"
+    autoStopMode: "duration", // "duration" | "clock" | "idle"
     autoStopHours: 3,
     autoStopClock: "01:00",
+    autoStopIdleMin: 15,
     idleWatch: false,
     preCheckAccount: true,
     focusOnGrab: true,
     autoRegrab24h: false,
+    tunnelSyncEnabled: false, // 可选功能（默认关闭）：自动捕获 trycloudflare.com 并同步本机 127.0.0.1 网关
+    tunnelSyncEndpoint: "http://127.0.0.1:18088/_admin/endpoint",
+    tunnelSyncToken: "",
   };
 
   const STATE_DEFAULTS = {
@@ -443,6 +71,7 @@
     scheduledStartAt: 0,
     autoStopAt: 0,
     autoStopWarned: false,
+    idleSince: 0,
     autoRunTriggeredFor: "",
     grabbedGpu: "",
     grabbedManagedId: "",
@@ -450,11 +79,16 @@
     idleReminded: false,
     round: 0,
     attempt: 0,
+    consecEmptyRounds: 0,
+    consecRateLimit: 0,
+    lastErrorKind: "none", // "none" | "no_stock" | "rate_limit" | "server_err" | "bad_shape"
     nextAt: 0,
     weConnected: false,
     preChecked: false,
     lockedTypes: [],
     stats: {},
+    lastSyncedTunnelUrl: "",
+    tunnelSyncStatus: "",
     statusText: "空闲",
     log: [],
   };
@@ -585,13 +219,121 @@ while True:
 
   function loadPrefsStorage(cb) {
     if (IS_EXT && chrome.storage?.local) {
-      chrome.storage.local.get(["cgg_prefs"], (res) => cb(res?.cgg_prefs || null));
+      chrome.storage.local.get(["cgg_prefs", HISTORY_KEY], (res) => {
+        if (Array.isArray(res?.[HISTORY_KEY])) {
+          const cutoff = Date.now() - 7 * 86400000;
+          hitHistory = res[HISTORY_KEY].filter((x) => x && Number(x.ts) >= cutoff).slice(-500);
+        }
+        cb(res?.cgg_prefs || null);
+      });
     } else {
+      try {
+        const rawH = JSON.parse(localStorage.getItem(HISTORY_KEY) || "[]");
+        const cutoff = Date.now() - 7 * 86400000;
+        if (Array.isArray(rawH)) hitHistory = rawH.filter((x) => x && Number(x.ts) >= cutoff).slice(-500);
+      } catch {}
       try {
         cb(JSON.parse(localStorage.getItem(LOCAL_PREF_KEY) || "null"));
       } catch {
         cb(null);
       }
+    }
+  }
+
+  // 本地 24h / 7d 命中率持久化统计（纯本地存储，零联网）
+  let hitHistory = [];
+  const REF_CU_RATES = { G4: 9.5, H100: 17.5, A100: 11.5, L4: 2.2, T4: 1.2 };
+
+  function saveHistoryStorage() {
+    const cutoff = Date.now() - 7 * 86400000;
+    hitHistory = hitHistory.filter((x) => x && Number(x.ts) >= cutoff).slice(-500);
+    if (IS_EXT && chrome.storage?.local) {
+      chrome.storage.local.set({ [HISTORY_KEY]: hitHistory });
+    } else {
+      try {
+        localStorage.setItem(HISTORY_KEY, JSON.stringify(hitHistory));
+      } catch {}
+    }
+  }
+
+  function recordAttemptOutcome(gpuType, ok) {
+    if (!gpuType) return;
+    hitHistory.push({ ts: Date.now(), gpu: normalizeModel(gpuType) || String(gpuType), ok: Boolean(ok) });
+    saveHistoryStorage();
+  }
+
+  function summarizeHitHistory() {
+    const now = Date.now();
+    const h24Cut = now - 86400000;
+    const d7Cut = now - 7 * 86400000;
+    const h24 = { hits: 0, total: 0 };
+    const d7 = { hits: 0, total: 0 };
+    const byGpu = {};
+    for (const item of hitHistory) {
+      if (!item || Number(item.ts) < d7Cut) continue;
+      d7.total++;
+      if (item.ok) d7.hits++;
+      if (Number(item.ts) >= h24Cut) {
+        h24.total++;
+        if (item.ok) h24.hits++;
+      }
+      const g = item.gpu || "?";
+      if (!byGpu[g]) byGpu[g] = { hits: 0, total: 0 };
+      byGpu[g].total++;
+      if (item.ok) byGpu[g].hits++;
+    }
+    return { h24, d7, byGpu };
+  }
+
+  function formatCuEstimate(cu, burnRate, rotation) {
+    if (typeof cu !== "number" || !Number.isFinite(cu) || cu <= 0) return "";
+    if (typeof burnRate === "number" && burnRate > 0.3) {
+      return `≈当前剩 ${(cu / burnRate).toFixed(1)}h`;
+    }
+    const list = (Array.isArray(rotation) && rotation.length ? rotation : ["G4", "H100"]).slice(0, 2);
+    const parts = list
+      .filter((t) => REF_CU_RATES[t])
+      .map((t) => `${t} ${(cu / REF_CU_RATES[t]).toFixed(0)}h`);
+    return parts.length ? `≈${parts.join("/")}` : "";
+  }
+
+  // 鼠标/键盘活跃礼让监听（不打断页面人工交互）
+  let lastUserInteractionAt = 0;
+  let lastMoveRecordAt = 0;
+  (() => {
+    const isInPanel = (t) => Boolean(t && t.closest && t.closest("#cgg-root"));
+    const onActive = (e) => {
+      if (isInPanel(e.target)) return;
+      const now = Date.now();
+      lastUserInteractionAt = now;
+      // 任务空闲停卡模式下（未进入最终 60s 倒计时前），页面人工操作重置空闲起算时刻
+      if (prefs.autoStopEnabled && prefs.autoStopMode === "idle" && S.idleSince > 0 && !(S.autoStopAt > 0 && S.autoStopAt - now <= 60000)) {
+        S.idleSince = now;
+      }
+    };
+    const onMove = (e) => {
+      const now = Date.now();
+      if (now - lastMoveRecordAt < 1000 || isInPanel(e.target)) return;
+      lastMoveRecordAt = now;
+      lastUserInteractionAt = now;
+    };
+    window.addEventListener("pointerdown", onActive, { capture: true, passive: true });
+    window.addEventListener("keydown", onActive, { capture: true, passive: true });
+    window.addEventListener("mousemove", onMove, { capture: true, passive: true });
+    window.__cggActivityCleanup = () => {
+      window.removeEventListener("pointerdown", onActive, { capture: true });
+      window.removeEventListener("keydown", onActive, { capture: true });
+      window.removeEventListener("mousemove", onMove, { capture: true });
+    };
+  })();
+
+  async function yieldIfUserActive(reasonLabel = "切卡菜单") {
+    const YIELD_WINDOW_MS = 5500;
+    if (!S.running || !lastUserInteractionAt || Date.now() - lastUserInteractionAt >= YIELD_WINDOW_MS) return;
+    addLog(`🤝 检测到页面人工操作，礼让几秒后再执行${reasonLabel}…`);
+    const deadline = Date.now() + 8000;
+    while (S.running && Date.now() < deadline && Date.now() - lastUserInteractionAt < YIELD_WINDOW_MS) {
+      await sleep(1000);
     }
   }
 
@@ -601,7 +343,7 @@ while True:
     S.log = S.log.slice(0, 80);
     saveSession();
     render();
-    console.log("[GPU抢卡助手 Gen3 v3.0]", msg);
+    console.log("[GPU抢卡助手 Gen3 v3.1]", msg);
   }
 
   function sendExtMsg(payload) {
@@ -1121,6 +863,36 @@ while True:
     return assignedGpu(true);
   }
 
+  async function verifyGpuVramIfNeeded(gpu) {
+    if (normalizeModel(gpu) !== "A100" || !prefs.a100Min80GB) {
+      return { pass: true, label: gpu, vramGiB: 0 };
+    }
+    const deadline = Date.now() + 8000;
+    let lastVram = 0;
+    while (Date.now() < deadline) {
+      const probe = await bridgeAction("probeGpuVram", {}, 2500);
+      if (probe?.ok && Number(probe.vramGiB) > 0) {
+        lastVram = Number(probe.vramGiB);
+        break;
+      }
+      const br = inspectBridge();
+      const lr = br?.net?.lastResources;
+      if (lr && lr.at >= lastDisconnectAt && Number(lr.maxVramGiB) > 0) {
+        lastVram = Number(lr.maxVramGiB);
+        break;
+      }
+      await sleep(700);
+    }
+    if (lastVram >= 10 && lastVram < 60) {
+      return { pass: false, label: `A100(${lastVram}GB)`, vramGiB: lastVram };
+    }
+    if (lastVram >= 60) {
+      return { pass: true, label: `A100 ${Math.round(lastVram)}GB`, vramGiB: lastVram };
+    }
+    addLog("⚠️ 暂未读取到 A100 显存规格，按 Fail-Closed 原则保留当前 A100 防止误删");
+    return { pass: true, label: "A100", vramGiB: 0 };
+  }
+
   const TARGET_MATCH = {
     H100: /H100/i,
     G4: /\bG4\b|RTX\s*PRO\s*6000/i,
@@ -1179,6 +951,13 @@ while True:
     // 无害的 Colab 浏览器通知提示框，直接归类为可安全点「不」关闭，不暂停抢卡
     if (/启用浏览器通知|browser notifications|在“设置”中启用/i.test(text)) {
       return { kind: "benign_notice", text: text.slice(0, 120), el: d };
+    }
+    // 「并非由 Google 编写 / 仍然运行 (Run anyway)」安全提示框（仅在插件主动触发 Auto-Run 的短暂窗口内放行）
+    if (
+      /并非由\s*Google\s*编写|不是由\s*Google\s*制作|not authored by Google|Run anyway|仍然运行|依然运行/i.test(text) &&
+      !/captcha|机器人|robot|人机验证|删除运行时|delete runtime|terminate|计算单元|compute units|quota/i.test(text)
+    ) {
+      return { kind: "untrusted_notebook", text: text.slice(0, 120), el: d };
     }
     // 切换运行时属性时的会话终止警告弹窗（仅当本插件连接或主动释放时确认）
     if (d.classList?.contains("dismiss-runtime-warning") || /更改运行时属性可能会终止当前会话|Changing runtime attributes may terminate/i.test(text)) {
@@ -1254,6 +1033,22 @@ while True:
       const target = clickable(okBtn);
       fire(target);
       setTimeout(() => { if (dlg.open !== false) closeMdDialog(dlg, "ok"); }, 180);
+      return true;
+    }
+    return false;
+  }
+
+  function confirmUntrustedDialog(dlg) {
+    if (!dlg) return false;
+    const txt = textOf(dlg);
+    if (/captcha|机器人|robot|人机验证|删除运行时|delete runtime|terminate|quota/i.test(txt)) return false;
+    const runBtn =
+      findIn(dlg, /^(仍然运行|依然运行|Run anyway)$/i) ||
+      dlg.querySelector?.('md-filled-button[value="ok"], [dialogaction="ok"]');
+    if (runBtn) {
+      const target = clickable(runBtn);
+      fire(target);
+      setTimeout(() => { if (dlg.open !== false) closeMdDialog(dlg, "ok"); }, 220);
       return true;
     }
     return false;
@@ -1376,6 +1171,7 @@ while True:
       }
     }
 
+    await yieldIfUserActive("切换运行时类型");
     const r = await openRuntimeMenuItem(/^(更改运行时类型|Change runtime type)$/i);
     if (r !== "ok") return { status: "error", msg: r };
 
@@ -1467,29 +1263,49 @@ while True:
     return true;
   }
 
-  async function disconnectAndDelete(expectedLowTier = "") {
+  async function disconnectAndDelete(expectedLowTier = "", opts = {}) {
     if (connState() === "disconnected") return { ok: true };
 
-    if (!canAutoRelease(expectedLowTier)) {
-      return {
-        ok: false,
-        blocked: true,
-        actualModel: expectedLowTier || "",
-        reason: `删卡白名单拦截：${expectedLowTier || "未确认型号"} 不在允许自动释放的低配列表中`,
-      };
+    const allowLowVramA100 = Boolean(
+      opts &&
+        opts.allowLowVramA100 === true &&
+        prefs.a100Min80GB === true &&
+        normalizeModel(expectedLowTier) === "A100" &&
+        Number(opts.observedVramGiB) >= 10 &&
+        Number(opts.observedVramGiB) < 60
+    );
+
+    if (!allowLowVramA100) {
+      if (!canAutoRelease(expectedLowTier)) {
+        return {
+          ok: false,
+          blocked: true,
+          actualModel: expectedLowTier || "",
+          reason: `删卡白名单拦截：${expectedLowTier || "未确认型号"} 不在允许自动释放的低配列表中`,
+        };
+      }
+
+      const highSignal = detectAnyProtectedSignal();
+      if (highSignal) {
+        return {
+          ok: false,
+          blocked: true,
+          actualModel: highSignal,
+          reason: `硬核拦截：检测到高配卡信号 ${highSignal}，禁止自动删除！`,
+        };
+      }
     }
 
-    const highSignal = detectAnyProtectedSignal();
-    if (highSignal) {
-      return {
-        ok: false,
-        blocked: true,
-        actualModel: highSignal,
-        reason: `硬核拦截：检测到高配卡信号 ${highSignal}，禁止自动删除！`,
-      };
-    }
-
-    const direct = await bridgeAction("unassignCurrent", { expectedLowTier, protectedModels: prefs.rotation }, 8000);
+    const direct = await bridgeAction(
+      "unassignCurrent",
+      {
+        expectedLowTier,
+        protectedModels: prefs.rotation,
+        allowLowVramA100,
+        observedVramGiB: Number(opts.observedVramGiB || 0),
+      },
+      8000
+    );
     if (direct.blocked) {
       return {
         ok: false,
@@ -1506,9 +1322,9 @@ while True:
       return { ok: connState() === "disconnected", blocked: false };
     }
 
-    // 仅当 kernel API 不可用且 UI 明确显示为低配卡且无任何高配信号时，才允许回退菜单删除
+    // 仅当 kernel API 不可用且 UI 明确显示为低配卡且无任何高配信号时，才允许回退菜单删除（残血 A100 严禁盲走菜单回退）
     const recheckGpu = assignedGpu(false);
-    if (direct.error === "no_kernel_api" && canAutoRelease(recheckGpu) && !detectAnyProtectedSignal()) {
+    if (!allowLowVramA100 && direct.error === "no_kernel_api" && canAutoRelease(recheckGpu) && !detectAnyProtectedSignal()) {
       const r = await openRuntimeMenuItem(/^(断开连接并删除运行时|Disconnect and delete runtime)$/i);
       if (r !== "ok") return { ok: false, blocked: false, reason: r };
       const yes = await waitFind(/^(是|确定|Yes|OK)$/i, 4000);
@@ -1588,6 +1404,7 @@ while True:
     if (clearAutoStop) {
       S.autoStopAt = 0;
       S.autoStopWarned = false;
+      S.idleSince = 0;
       sendExtMsg({ type: "clearAlarms", kind: "stop" });
       sendExtMsg({ type: "clearAlarms", kind: "stop_warn" });
     }
@@ -1660,6 +1477,18 @@ while True:
       cancelAutoStop(false);
       return;
     }
+    if (prefs.autoStopMode === "idle") {
+      const idleMin = Math.min(240, Math.max(3, Math.floor(Number(prefs.autoStopIdleMin) || 15)));
+      S.idleSince = anyCellBusy() ? 0 : Date.now();
+      S.autoStopAt = 0;
+      S.autoStopWarned = false;
+      sendExtMsg({ type: "clearAlarms", kind: "stop" });
+      sendExtMsg({ type: "clearAlarms", kind: "stop_warn" });
+      saveSession();
+      setTabProtection(true);
+      addLog(`🛑 [${reasonPrefix}] 已启用任务空闲自动关卡：全部单元格空闲满 ${idleMin} 分钟后自动停卡（含 60s 预警）`);
+      return;
+    }
     let targetMs = 0;
     let desc = "";
     if (prefs.autoStopMode === "clock") {
@@ -1671,6 +1500,7 @@ while True:
       targetMs = Date.now() + Math.round(hrs * 3600000);
       desc = `${hrs} 小时后 (${new Date(targetMs).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })})`;
     }
+    S.idleSince = 0;
     S.autoStopAt = targetMs;
     S.autoStopWarned = false;
     saveSession();
@@ -1683,16 +1513,17 @@ while True:
   }
 
   function cancelAutoStop(logIt = true) {
-    const had = S.autoStopAt > 0;
+    const had = S.autoStopAt > 0 || S.idleSince > 0;
     S.autoStopAt = 0;
     S.autoStopWarned = false;
+    S.idleSince = 0;
     sendExtMsg({ type: "clearAlarms", kind: "stop" });
     sendExtMsg({ type: "clearAlarms", kind: "stop_warn" });
     saveSession();
     const warnBox = document.getElementById("cgg-stop-warn-box");
     if (warnBox) warnBox.style.display = "none";
     if (had && logIt) {
-      addLog("🛑 已取消当前定时自动关卡计划（实例继续保留运行）");
+      addLog("🛑 已取消当前定时/空闲自动关卡计划（实例继续保留运行）");
     }
     render();
   }
@@ -1705,6 +1536,7 @@ while True:
       const targetAt = S.autoStopAt;
       S.autoStopAt = 0;
       S.autoStopWarned = false;
+      S.idleSince = 0;
       S.running = false;
       S.watching = false;
       S.scheduledStartAt = 0;
@@ -1745,6 +1577,7 @@ while True:
     }
   }
 
+  let autoRunWindowUntil = 0;
   async function triggerAutoRunNotebook(mode, sourceLabel = "抢到自动执行") {
     const m = String(mode || "none");
     if (m === "none") return;
@@ -1753,16 +1586,38 @@ while True:
       first: "运行第 1 个代码单元格",
       keepalive: "自动注入并运行防闲置保活单元格",
     };
+    autoRunWindowUntil = Date.now() + 20000;
     addLog(`🚀 [${sourceLabel}] 正在等待内核就绪并触发「${modeNames[m] || m}」…`);
     await sleep(2400);
     const b = blocker();
     if (b && b.kind === "benign_notice") {
       dismissSafe(b.el);
       await sleep(350);
+    } else if (b && b.kind === "untrusted_notebook" && Date.now() < autoRunWindowUntil) {
+      if (confirmUntrustedDialog(b.el)) {
+        addLog("✅ 已自动放行「不受信任笔记本 · 仍然运行」确认框");
+        await sleep(350);
+      }
     }
     const res = await bridgeAction("runNotebook", { mode: m, keepaliveCode: KEEPALIVE_SNIPPET }, 9000);
     if (res?.ok) {
       addLog(`✅ [${sourceLabel}] 已成功启动「${modeNames[m] || m}」！`);
+      // 触发运行后短窗口监听 Colab「并非由 Google 编写 — 仍然运行 (Run anyway)」弹窗并自动放行（严格跳过验证码）
+      for (let i = 0; i < 12 && Date.now() < autoRunWindowUntil; i++) {
+        await sleep(420);
+        const pop = blocker();
+        if (!pop) continue;
+        if (pop.kind === "untrusted_notebook") {
+          if (confirmUntrustedDialog(pop.el)) {
+            addLog("✅ 已自动放行「不受信任笔记本 · 仍然运行 (Run anyway)」弹窗");
+          }
+          break;
+        }
+        if (pop.kind === "benign_notice") {
+          dismissSafe(pop.el);
+        }
+        if (pop.kind === "captcha" || pop.kind === "quota") break;
+      }
     } else {
       addLog(`⚠️ [${sourceLabel}] 触发未成功 (${res?.error || "未找到可执行代码格"})，可手动点击单元格运行`);
     }
@@ -1773,12 +1628,17 @@ while True:
     S.running = false;
     S.scheduledStartAt = 0;
     S.nextAt = 0;
+    S.consecEmptyRounds = 0;
+    S.consecRateLimit = 0;
+    S.lastErrorKind = "none";
+    S.idleSince = 0;
     S.grabbedGpu = gpu;
     S.grabbedManagedId = "";
     S.grabbedAt = Date.now();
     S.idleReminded = false;
     S.watching = Boolean(prefs.idleWatch || prefs.autoRegrab24h);
     const curId = syncVmBirthTime();
+    recordAttemptOutcome(gpu, true);
     saveSession();
     setTabProtection(true);
 
@@ -1827,12 +1687,25 @@ while True:
 
   function scheduleNext(reloadPage) {
     setGuard("cooldown");
-    const ms = prefs.intervalMin * 60000 * (0.8 + Math.random() * 0.4); // ±20% 随机抖动
+    let baseMin = prefs.intervalMin;
+    let modeNote = "";
+    if (S.lastErrorKind === "rate_limit") {
+      baseMin = Math.min(8, 1.5 * Math.pow(2, Math.max(0, (S.consecRateLimit || 1) - 1)));
+      modeNote = ` [限频指数退避 #${S.consecRateLimit || 1}]`;
+    } else if (S.lastErrorKind === "server_err") {
+      baseMin = Math.max(prefs.intervalMin, 1.0);
+      modeNote = " [服务端抖动退避]";
+    } else if ((S.consecEmptyRounds || 0) >= 15) {
+      baseMin = Math.min(3.0, Math.max(prefs.intervalMin * 2.5, 1.2));
+      modeNote = ` [连续${S.consecEmptyRounds}轮空窗·低频防风控巡航]`;
+    }
+    const ms = baseMin * 60000 * (0.8 + Math.random() * 0.4); // ±20% 随机抖动
     S.nextAt = Date.now() + ms;
+    if (S.lastErrorKind !== "rate_limit") S.lastErrorKind = "none";
     saveSession();
-    setTitle("💤等待中");
+    setTitle(modeNote ? "🛡️退避等待" : "💤等待中");
     const canReload = Boolean(reloadPage && IS_EXT);
-    addLog(`本轮暂无库存，等待 ${(ms / 60000).toFixed(1)} 分钟后开启下一轮${canReload ? "（即将干净刷新）" : ""}…`);
+    addLog(`本轮暂无库存${modeNote}，等待 ${(ms / 60000).toFixed(1)} 分钟后开启下一轮${canReload ? "（即将干净刷新）" : ""}…`);
     if (canReload) setTimeout(() => location.reload(), 1500);
   }
 
@@ -1841,6 +1714,15 @@ while True:
     if (!b) return "none";
     if (b.kind === "captcha" || b.kind === "quota") {
       pauseGrab(b.text);
+      return "paused";
+    }
+    if (b.kind === "untrusted_notebook") {
+      if (Date.now() < autoRunWindowUntil && confirmUntrustedDialog(b.el)) {
+        addLog("✅ 已自动放行「不受信任笔记本 · 仍然运行」确认框");
+        await sleep(300);
+        return "cleared";
+      }
+      pauseGrab("发现不受信任笔记本运行提示框，请手动确认是否运行");
       return "paused";
     }
     if (b.kind === "too_many_sessions") {
@@ -1901,7 +1783,68 @@ while True:
     return tasks;
   }
 
-  // 单卡连接监测：返回 "grabbed" | "paused" | "stopped" | "next_card"
+  // 超时/轮前“迟到孤儿卡”静默对账：认领压线命中的目标高配卡，或清理后台残留未勾选低配卡
+  async function reconcileOrphanSessions(contextLabel = "孤儿卡对账") {
+    const direct = await bridgeAction("listSessions", {}, 4000);
+    if (!direct?.ok || !Array.isArray(direct.sessions) || !direct.sessions.length) return "clean";
+
+    const cur = direct.sessions.find((s) => s.isCurrent);
+    if (cur) {
+      const idModel = (cur.managedId || "").match(/^(?:gpu|tpu)-([a-z0-9]+)-/i)?.[1] || "";
+      const m = normalizeModel(cur.model) || normalizeModel(idModel) || (/GPU|CPU|TPU/i.test(cur.accel) ? normalizeModel(cur.accel) : "");
+      if (matchesTarget(m, prefs.rotation)) {
+        const vramCheck = await verifyGpuVramIfNeeded(m);
+        if (!vramCheck.pass) {
+          addLog(`🛡️ [${contextLabel}] 认领到 ${vramCheck.label}（低于 80GB 阈值），受控释放重抢…`);
+          const del = await disconnectAndDelete("A100", { allowLowVramA100: true, observedVramGiB: vramCheck.vramGiB });
+          if (del?.blocked) {
+            pauseGrab(del.reason || "显存校验释放被守卫拦截，已暂停保护");
+            return "paused";
+          }
+          S.weConnected = false;
+          saveSession();
+          return "released";
+        }
+        addLog(`🎯 [${contextLabel}] 捕获压线分配成功的目标卡 ${vramCheck.label}，立即认领！`);
+        onGrabSuccess(vramCheck.label);
+        return "grabbed";
+      }
+      if (isProtectedHighTier(m)) {
+        pauseGrab(`[${contextLabel}] 检测到本页存在高配稀缺卡 ${m}，已保留并暂停保护`);
+        return "paused";
+      }
+      if (S.weConnected && canAutoRelease(m)) {
+        addLog(`🧹 [${contextLabel}] 清理本页迟到残留低配卡 ${m}…`);
+        const del = await disconnectAndDelete(m);
+        if (del?.blocked) {
+          if (matchesTarget(del.actualModel, prefs.rotation)) {
+            onGrabSuccess(del.actualModel);
+            return "grabbed";
+          }
+          pauseGrab(del.reason || "孤儿卡释放被守卫拦截，已暂停保护");
+          return "paused";
+        }
+        S.weConnected = false;
+        saveSession();
+        return "released";
+      }
+    }
+
+    const otherHigh = direct.sessions.find((s) => {
+      if (s.isCurrent) return false;
+      const idModel = (s.managedId || "").match(/^(?:gpu|tpu)-([a-z0-9]+)-/i)?.[1] || "";
+      const m = normalizeModel(s.model) || normalizeModel(idModel);
+      return matchesTarget(m, ["H100", "G4", "A100"]);
+    });
+    if (otherHigh) {
+      const m = normalizeModel(otherHigh.model) || normalizeModel(otherHigh.managedId) || otherHigh.accel;
+      pauseGrab(`[${contextLabel}] 检测到同账号「${otherHigh.title || "其它笔记本"}」已占卡 (${m})，已暂停防止无效刷接口`);
+      return "paused";
+    }
+    return "clean";
+  }
+
+  // 单卡连接监测：返回 "grabbed" | "paused" | "stopped" | "next_card" | "abort_round"
   async function trySingleCard(task) {
     const { type, shape, rpcShape, label } = task;
     if (!S.running) return "stopped";
@@ -2015,7 +1958,23 @@ while True:
       if (st === "connected") {
         const gpu = await confirmAssignedGpu(9000);
         if (matchesTarget(gpu, prefs.rotation)) {
-          onGrabSuccess(gpu);
+          const vramCheck = await verifyGpuVramIfNeeded(gpu);
+          if (!vramCheck.pass) {
+            recordAttemptOutcome(type, false);
+            addLog(`🛡️ 抽到 40GB 残血 A100 (${vramCheck.vramGiB}GB < 80GB 阈值)，走受控令牌释放重抢…`);
+            const del = await disconnectAndDelete("A100", {
+              allowLowVramA100: true,
+              observedVramGiB: vramCheck.vramGiB,
+            });
+            if (del?.blocked) {
+              pauseGrab(del.reason || "低显存 A100 释放被守卫拦截，已暂停保护");
+              return "paused";
+            }
+            S.weConnected = false;
+            saveSession();
+            return "next_card";
+          }
+          onGrabSuccess(vramCheck.label);
           return "grabbed";
         }
         if (isProtectedHighTier(gpu)) {
@@ -2026,6 +1985,7 @@ while True:
           pauseGrab(`⚠️ ${label} 已连接但未确认具体 GPU 型号 (${gpu || "未知"})，为防误删高配卡已暂停，请手动确认`);
           return "paused";
         }
+        recordAttemptOutcome(type, false);
         addLog(`🛡️ ${label} 确认为降级卡 ${gpu}，立即断开释放避免扣费…`);
         const del = await disconnectAndDelete(gpu);
         if (del?.blocked) {
@@ -2047,7 +2007,29 @@ while True:
         const ui = br?.net?.userInfo;
         const codeText = fail.code != null ? `AssignFailure [${fail.code}]` : `HTTP ${fail.status}`;
         await abortColabLoopToCooldown();
+        recordAttemptOutcome(type, false);
 
+        if (fail.isRateLimit || fail.status === 429) {
+          S.consecRateLimit = (S.consecRateLimit || 0) + 1;
+          S.lastErrorKind = "rate_limit";
+          saveSession();
+          addLog(`🛡️ ${label} 触发后端限频 (${codeText})，立刻终止本轮进入指数退避防风控`);
+          return "abort_round";
+        }
+        if (fail.isServerErr || fail.status >= 500) {
+          S.lastErrorKind = "server_err";
+          saveSession();
+          addLog(`⚠️ ${label} 后端临时错误 (${codeText})，切换下一步并在轮末适度退避`);
+          return "next_card";
+        }
+        if (fail.isBadRequest) {
+          S.lastErrorKind = "bad_shape";
+          saveSession();
+          addLog(`⚠️ ${label} 规格参数被拒 (${codeText})，自动跳过进入下一步`);
+          return "next_card";
+        }
+
+        S.consecRateLimit = 0;
         if (fail.code === 4 && ui && (ui.activeCount > 0 || ui.burnRate >= 8)) {
           addLog(`⚠️ ${label} 返回 ${codeText}，且账号正消耗 ${ui.burnRate} CU/h，正在复检号内活跃卡…`);
           const chk = await checkAccountSessions();
@@ -2055,8 +2037,12 @@ while True:
             const high = chk.sessions.find((s) => matchesTarget(normalizeModel(s.model) || s.managedId, ["H100", "G4", "A100"]));
             if (high) {
               if (high.isCurrent) {
-                onGrabSuccess(normalizeModel(high.model));
-                return "grabbed";
+                const highModel = normalizeModel(high.model);
+                const vramCheck = await verifyGpuVramIfNeeded(highModel);
+                if (vramCheck.pass) {
+                  onGrabSuccess(vramCheck.label);
+                  return "grabbed";
+                }
               }
               const lbl = `${normalizeModel(high.model) || high.accel}${high.shape === "hm" ? " 高RAM" : ""}`;
               pauseGrab(`后端返回 ${codeText}：号内「${high.title || "未知笔记本"}」正占着 ${lbl}，请先释放后再抢`);
@@ -2094,8 +2080,16 @@ while True:
       if (connState() === "connected") {
         const lateGpu = await confirmAssignedGpu(8000);
         if (matchesTarget(lateGpu, prefs.rotation)) {
-          onGrabSuccess(lateGpu);
-          return "grabbed";
+          const vramCheck = await verifyGpuVramIfNeeded(lateGpu);
+          if (vramCheck.pass) {
+            onGrabSuccess(vramCheck.label);
+            return "grabbed";
+          }
+          addLog(`🛡️ 超时压线捕获 40GB 残血 A100，走受控令牌释放重抢…`);
+          await disconnectAndDelete("A100", { allowLowVramA100: true, observedVramGiB: vramCheck.vramGiB });
+          S.weConnected = false;
+          saveSession();
+          return "next_card";
         }
         if (isProtectedHighTier(lateGpu) || !canAutoRelease(lateGpu)) {
           pauseGrab(`超时前检测到连接 ${lateGpu || "未知GPU"}，已暂停保护`);
@@ -2104,6 +2098,9 @@ while True:
       }
     }
     await abortColabLoopToCooldown();
+    const orphanRes = await reconcileOrphanSessions("超时孤儿卡对账");
+    if (orphanRes === "grabbed" || orphanRes === "paused") return orphanRes;
+    recordAttemptOutcome(type, false);
     if (!sawConnecting && !(await backendReachable())) {
       S.attempt--;
       saveSession();
@@ -2199,14 +2196,25 @@ while True:
       return pauseGrab(`所选目标卡型（${prefs.rotation.join("/")}）在当前账号均未解锁，请检查订阅权限`);
     }
 
+    // 第 2 轮起每轮开抢前静默对账，避免上轮迟到分配形成的后台孤儿卡阻断或白扣 CU
+    if ((S.round || 0) > 0) {
+      const preOrphan = await reconcileOrphanSessions("轮前孤儿卡对账");
+      if (preOrphan === "grabbed" || preOrphan === "paused") return;
+    }
+
     S.round = (S.round || 0) + 1;
     saveSession();
 
+    let abortedByRateLimit = false;
     for (let i = 0; i < tasks.length; i++) {
       if (!S.running) return;
       const task = tasks[i];
       const outcome = await trySingleCard(task);
       if (outcome === "grabbed" || outcome === "paused" || outcome === "stopped") return;
+      if (outcome === "abort_round") {
+        abortedByRateLimit = true;
+        break;
+      }
 
       const remaining = tasks.slice(i + 1).filter((t) => !S.lockedTypes.includes(t.type));
       if (S.running && remaining.length > 0) {
@@ -2220,7 +2228,11 @@ while True:
     if (!unlockedAfter.length) {
       return pauseGrab(`所选目标卡型（${prefs.rotation.join("/")}）在当前账号均未解锁`);
     }
-    scheduleNext(false); // v2.0 已内置 MAIN 世界防降级守卫，无需频繁刷新清掉已注入脚本
+    if (!abortedByRateLimit) {
+      S.consecEmptyRounds = (S.consecEmptyRounds || 0) + 1;
+      saveSession();
+    }
+    scheduleNext(false); // v3.1 智能分级退避 + MAIN 世界防降级守卫，无需频繁刷新页面
   }
 
   // 冷却期哨兵：防止在途请求突然连上 L4/T4 白烧钱，或错过刚成功连上的高配卡
@@ -2236,7 +2248,15 @@ while True:
       try {
         const gpu = await confirmAssignedGpu(6000);
         if (matchesTarget(gpu, prefs.rotation)) {
-          onGrabSuccess(gpu);
+          const vramCheck = await verifyGpuVramIfNeeded(gpu);
+          if (!vramCheck.pass) {
+            addLog(`🛡️ 冷却期捕获 40GB 残血 A100，自动受控释放继续等待…`);
+            await disconnectAndDelete("A100", { allowLowVramA100: true, observedVramGiB: vramCheck.vramGiB });
+            S.weConnected = false;
+            saveSession();
+          } else {
+            onGrabSuccess(vramCheck.label);
+          }
         } else if (isProtectedHighTier(gpu)) {
           pauseGrab(`冷却期检测到高配稀缺卡 ${gpu}，已立即保留并暂停`);
         } else if (S.weConnected && canAutoRelease(gpu)) {
@@ -2385,21 +2405,28 @@ while True:
         : "未预约";
     const stopInfo =
       S.autoStopAt > Date.now()
-        ? `定时关卡(${formatCountdown(S.autoStopAt - Date.now())})`
+        ? `${prefs.autoStopMode === "idle" ? "空闲关卡" : "定时关卡"}(${formatCountdown(S.autoStopAt - Date.now())})`
         : prefs.autoStopEnabled
-          ? "抢到后生效"
+          ? prefs.autoStopMode === "idle"
+            ? `任务空闲 ${prefs.autoStopIdleMin || 15}m 停卡`
+            : "抢到后生效"
           : "关闭";
+    const hist = summarizeHitHistory();
+    const h24Rate = hist.h24.total ? `${Math.round((hist.h24.hits / hist.h24.total) * 100)}% (${hist.h24.hits}/${hist.h24.total})` : "暂无";
+    const d7Rate = hist.d7.total ? `${Math.round((hist.d7.hits / hist.d7.total) * 100)}% (${hist.d7.hits}/${hist.d7.total})` : "暂无";
     const lines = [
       `${menu ? "✅" : "❌"} 顶部「代码执行程序 / Runtime」菜单`,
       `${btn ? "✅" : "❌"} 右上角连接按钮（状态：${st}）`,
-      `${st !== "connected" || gpu ? "✅" : "❌"} 当前连接型号：${gpu || (st === "connected" ? "未识别" : "未连接")}`,
-      `${br ? "✅" : "⚠️"} MAIN 五层硬锁守卫：已就绪（拦降级 ${br?.net?.blockedCount || 0} 次 ｜ 拦误删 ${delBlk} 次）`,
-      `🚀 Gen3 一键执行=${autoRunNames[prefs.autoRunMode || "none"]} ｜ ⏰ ${schedInfo} ｜ 🛑 ${stopInfo}`,
+      `${st !== "connected" || gpu ? "✅" : "❌"} 当前连接型号：${gpu || (st === "connected" ? "未识别" : "未连接")}${br?.net?.lastResources?.maxVramGiB ? ` (${br.net.lastResources.maxVramGiB}GB)` : ""}`,
+      `${br ? "✅" : "⚠️"} MAIN 五层硬锁守卫：已就绪（拦降级 ${br?.net?.blockedCount || 0} 次 ｜ 拦误删 ${delBlk} 次 ｜ A100仅80G=${prefs.a100Min80GB ? "开" : "关"}）`,
+      `🚀 Gen3.1 一键执行=${autoRunNames[prefs.autoRunMode || "none"]} ｜ ⏰ ${schedInfo} ｜ 🛑 ${stopInfo}`,
+      `📊 本地命中统计：24h ${h24Rate} ｜ 7d ${d7Rate}`,
+      `🔗 本地网关隧道热同步：${prefs.tunnelSyncEnabled ? `已开启 → ${prefs.tunnelSyncEndpoint}${S.lastSyncedTunnelUrl ? " (最新: " + S.lastSyncedTunnelUrl + ")" : ""}` : "关闭（默认）"}`,
       `⚡ 防节流引擎：计时=${timerMode === "worker" ? "Worker独立线程" : "标准"} ｜ 防休眠=${wakeSentinel ? "已锁定" : "激活后锁定"}`,
       `🔔 抢到强提醒=${prefs.focusOnGrab ? "弹窗置顶+响铃" : "标准通知"} ｜ 24h续抢=${prefs.autoRegrab24h ? "已开启" : "关闭"}`,
       `${b ? "⚠️" : "✅"} 弹窗检测：${b ? b.kind + " - " + b.text.slice(0, 40) : "无异常弹窗"}`,
     ];
-    addLog(`🔍 自检结果 (Gen 3 · v${CURRENT_VER})：\n` + lines.join("\n"));
+    addLog(`🔍 自检结果 (Gen 3.1 · v${CURRENT_VER})：\n` + lines.join("\n"));
   }
 
   function compareSemver(a, b) {
@@ -2467,6 +2494,10 @@ while True:
     S.watching = false;
     S.round = 0;
     S.attempt = 0;
+    S.consecEmptyRounds = 0;
+    S.consecRateLimit = 0;
+    S.lastErrorKind = "none";
+    S.idleSince = 0;
     S.nextAt = 0;
     S.weConnected = false;
     S.preChecked = false;
@@ -2477,9 +2508,9 @@ while True:
     const prefix = opts.express ? "⚡ [一键极速启动]" : opts.fromSchedule ? "⏰ [定时到点开抢]" : "🚀 启动";
     const autoMap = { none: "仅连接", all: "抢到自动全部运行", first: "抢到运行首格", keepalive: "抢到自动保活" };
     addLog(
-      `${prefix} Gen3 v${CURRENT_VER}：${rotation.join(" → ")}（A100:${prefs.a100Shape}，间隔 ${prefs.intervalMin}m，${
+      `${prefix} Gen3.1 v${CURRENT_VER}：${rotation.join(" → ")}（A100:${prefs.a100Shape}${prefs.a100Min80GB ? "/仅80G" : ""}，间隔 ${prefs.intervalMin}m，${
         autoMap[prefs.autoRunMode || "none"]
-      }${prefs.autoStopEnabled ? "，含定时关卡" : ""}）`
+      }${prefs.autoStopEnabled ? "，含定时/空闲关卡" : ""}）`
     );
     loopBusy = true;
     try {
@@ -2489,6 +2520,7 @@ while True:
     }
   }
 
+  let lastIdleProbeAt = 0;
   async function schedulerTick() {
     const now = Date.now();
 
@@ -2504,7 +2536,52 @@ while True:
       setTitle(`⏰${formatCountdown(rem)}后开抢`);
     }
 
-    // 2) 定时自动关卡停费倒计时与 60s 预警检查
+    // 1.5) 任务空闲自动关卡模式：实时监测全部单元格是否均已空闲
+    if (prefs.autoStopEnabled && prefs.autoStopMode === "idle") {
+      if (connState() === "connected") {
+        if (now - lastIdleProbeAt >= 3500) {
+          lastIdleProbeAt = now;
+          let busy = anyCellBusy();
+          if (!busy) {
+            const probe = await bridgeAction("notebookBusy", {}, 2000);
+            if (probe?.ok && probe.busy) busy = true;
+          }
+          if (busy) {
+            if (S.idleSince > 0 || S.autoStopAt > 0) {
+              S.idleSince = 0;
+              S.autoStopAt = 0;
+              S.autoStopWarned = false;
+              sendExtMsg({ type: "clearAlarms", kind: "stop" });
+              sendExtMsg({ type: "clearAlarms", kind: "stop_warn" });
+              const wb = document.getElementById("cgg-stop-warn-box");
+              if (wb) wb.style.display = "none";
+              saveSession();
+            }
+          } else {
+            if (!S.idleSince) S.idleSince = now;
+            const idleMs = Math.min(240, Math.max(3, Math.floor(Number(prefs.autoStopIdleMin) || 15))) * 60000;
+            const target = S.idleSince + idleMs;
+            if (Math.abs((S.autoStopAt || 0) - target) > 4000) {
+              S.autoStopAt = target;
+              if (target - now > 60000) S.autoStopWarned = false;
+              saveSession();
+              setTabProtection(true);
+              sendExtMsg({ type: "setAlarm", kind: "stop", when: target });
+              if (target - 60000 > now) {
+                sendExtMsg({ type: "setAlarm", kind: "stop_warn", when: target - 60000 });
+              }
+            }
+          }
+        }
+      } else if (S.idleSince > 0 || S.autoStopAt > 0) {
+        S.idleSince = 0;
+        S.autoStopAt = 0;
+        S.autoStopWarned = false;
+        saveSession();
+      }
+    }
+
+    // 2) 定时/空闲自动关卡停费倒计时与 60s 预警检查
     if (S.autoStopAt > 0) {
       const remStop = S.autoStopAt - now;
       const warnBox = document.getElementById("cgg-stop-warn-box");
@@ -2516,15 +2593,17 @@ while True:
         if (warnBox) {
           warnBox.style.display = "flex";
           const span = warnBox.querySelector("#cgg-stop-warn-txt");
-          if (span) span.textContent = `⚠️ ${Math.ceil(remStop / 1000)} 秒后将定时释放 GPU 停费！`;
+          const kindLbl = prefs.autoStopMode === "idle" ? "任务空闲" : "定时";
+          if (span) span.textContent = `⚠️ ${Math.ceil(remStop / 1000)} 秒后将${kindLbl}释放 GPU 停费！`;
         }
         if (!S.autoStopWarned) {
           S.autoStopWarned = true;
           saveSession();
-          addLog("⚠️ [定时关卡预警] 距离自动断开并释放 GPU 仅剩 60 秒！如需继续使用请立即点击面板「取消关卡」");
+          const kindLbl = prefs.autoStopMode === "idle" ? "任务空闲关卡预警" : "定时关卡预警";
+          addLog(`⚠️ [${kindLbl}] 距离自动断开并释放 GPU 仅剩 60 秒！如需继续使用请立即点击面板「取消关卡」`);
           notify(
-            "⚠️ 60 秒后将自动关卡停费！",
-            "定时关卡时间即将到达。若仍在跑任务，请点击下方按钮或回面板取消本次关卡。",
+            `⚠️ 60 秒后将自动关卡停费！`,
+            `${prefs.autoStopMode === "idle" ? "所有代码格已空闲达到设定分钟数" : "定时关卡时间即将到达"}。若仍需保留运行时，请点击下方按钮取消。`,
             true,
             [660, 440, 660],
             false,
@@ -2537,10 +2616,84 @@ while True:
     }
   }
 
+  // Option A（可选 · 默认关闭）：扫描笔记本输出的 trycloudflare.com 隧道地址并热同步至本机回环网关
+  let lastTunnelScanAt = 0;
+  let tunnelSyncBusy = false;
+  const tunnelPushAttempts = new Map(); // url -> { count, lastAt }
+
+  function pushEndpointViaBackground(gatewayUrl, token, upstreamBase, gpu) {
+    if (IS_EXT && chrome.runtime?.sendMessage) {
+      return new Promise((resolve) => {
+        chrome.runtime.sendMessage(
+          { type: "pushEndpoint", gatewayUrl, token, upstreamBase, gpu },
+          (res) => {
+            if (chrome.runtime.lastError || !res) {
+              resolve({ ok: false, error: chrome.runtime.lastError?.message || "后台未响应" });
+            } else {
+              resolve(res);
+            }
+          }
+        );
+      });
+    }
+    return Promise.resolve({ ok: false, error: "仅扩展模式支持后台推送本地网关" });
+  }
+
+  async function scanAndSyncTunnelEndpoint(manual = false) {
+    if (tunnelSyncBusy) return;
+    if (!manual && (!prefs.tunnelSyncEnabled || connState() !== "connected")) return;
+    tunnelSyncBusy = true;
+    try {
+      const scan = await bridgeAction("scanTunnelUrls", {}, 2500);
+      let latestUrl = scan?.ok ? String(scan.latest || "") : "";
+      if (!latestUrl) {
+        const m = (document.body?.innerText || "").match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/gi);
+        if (m && m.length) latestUrl = m[m.length - 1].replace(/\/+$/, "");
+      }
+      if (!latestUrl) {
+        if (manual) addLog("🔗 未在当前笔记本输出中检测到 https://*.trycloudflare.com 隧道地址");
+        return;
+      }
+      if (!manual && latestUrl === S.lastSyncedTunnelUrl) return;
+
+      const rec = tunnelPushAttempts.get(latestUrl) || { count: 0, lastAt: 0 };
+      if (!manual && (rec.count >= 3 || Date.now() - rec.lastAt < 15000)) return;
+      tunnelPushAttempts.set(latestUrl, { count: manual ? 0 : rec.count + 1, lastAt: Date.now() });
+
+      const gwUrl = String(prefs.tunnelSyncEndpoint || "http://127.0.0.1:18088/_admin/endpoint").trim();
+      const res = await pushEndpointViaBackground(gwUrl, prefs.tunnelSyncToken || "", latestUrl, S.grabbedGpu || assignedGpu(false));
+      if (res?.ok) {
+        S.lastSyncedTunnelUrl = latestUrl;
+        S.tunnelSyncStatus = `已同步 ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}`;
+        tunnelPushAttempts.delete(latestUrl);
+        saveSession();
+        addLog(`🔗 已自动热同步最新隧道至本地网关：${latestUrl}`);
+      } else {
+        S.tunnelSyncStatus = `同步失败: ${(res?.error || "未知").slice(0, 32)}`;
+        saveSession();
+        if (manual || rec.count === 0) {
+          addLog(`⚠️ 隧道热同步失败（${res?.error || "请确认本地网关已启动"}）— 检测到隧道: ${latestUrl}`);
+        }
+      }
+      render();
+    } finally {
+      tunnelSyncBusy = false;
+    }
+  }
+
+  async function tunnelSyncTick() {
+    if (!prefs.tunnelSyncEnabled || connState() !== "connected") return;
+    const now = Date.now();
+    if (now - lastTunnelScanAt < 5000) return;
+    lastTunnelScanAt = now;
+    await scanAndSyncTunnelEndpoint(false);
+  }
+
   tickHandler = async () => {
     render();
     watchTick();
     await schedulerTick();
+    await tunnelSyncTick();
     await cooldownTick();
     if (S.running && !loopBusy && S.nextAt > 0 && Date.now() >= S.nextAt) {
       loopBusy = true;
@@ -2568,7 +2721,7 @@ while True:
     <div id="cgg-hdr" style="display:flex;justify-content:space-between;align-items:center;padding:10px 13px;background:linear-gradient(135deg,#0f172a 0%,#1e3a8a 58%,#2563eb 100%);color:#ffffff;cursor:move;">
       <div style="display:flex;align-items:center;gap:7px;">
         <strong style="font-size:13.5px;letter-spacing:.2px;">⚡ GPU 抢卡助手</strong>
-        <span style="padding:1.5px 7px;border-radius:999px;background:rgba(56,189,248,.22);border:1px solid rgba(125,211,252,.55);color:#e0f2fe;font-size:10.5px;font-weight:700;letter-spacing:.4px;">GEN 3 · v${CURRENT_VER}</span>
+        <span style="padding:1.5px 7px;border-radius:999px;background:rgba(56,189,248,.22);border:1px solid rgba(125,211,252,.55);color:#e0f2fe;font-size:10.5px;font-weight:700;letter-spacing:.4px;">GEN 3.1 · v${CURRENT_VER}</span>
       </div>
       <span id="cgg-min" title="折叠 / 展开" style="cursor:pointer;padding:2px 7px;border-radius:6px;background:rgba(255,255,255,.12);color:#f8fafc;font-weight:700;">—</span>
     </div>
@@ -2601,7 +2754,7 @@ while True:
           <label style="cursor:pointer;color:#64748b;" title="应急可选 24G 显存卡"><input type="checkbox" data-t="L4"> L4 (24G)</label>
           <label style="cursor:pointer;color:#64748b;" title="应急可选 16G 显存卡"><input type="checkbox" data-t="T4"> T4 (16G)</label>
         </div>
-        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:5px;font-size:11.5px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;font-size:11.5px;">
           <span style="color:#475569;">A100 内存池</span>
           <select id="cgg-a100-shape" style="padding:2px 6px;border:1px solid #cbd5e1;border-radius:5px;background:#fff;font-size:11.5px;">
             <option value="both">标准 + 高RAM 双试 (推荐)</option>
@@ -2609,6 +2762,10 @@ while True:
             <option value="hm">仅高 RAM (~13.1 CU/h)</option>
           </select>
         </div>
+        <label style="display:flex;align-items:center;gap:5px;margin-bottom:5px;font-size:11px;color:#334155;cursor:pointer;" title="开启后若抽到 40GB A100 将走受控令牌自动释放并重抢 80GB 满血卡（读不到显存时按 Fail-Closed 保留防误删）">
+          <input id="cgg-a100-80g" type="checkbox">
+          <span>🎯 A100 显存下限：仅收 80GB（自动退回 40GB 残血卡）</span>
+        </label>
         <div style="display:flex;gap:8px;font-size:11.5px;">
           <label style="flex:1;display:flex;justify-content:space-between;align-items:center;color:#475569;">
             <span>间隔(分≥0.4)</span>
@@ -2657,9 +2814,11 @@ while True:
           <select id="cgg-autostop-mode" style="padding:1.5px 4px;border:1px solid #d8b4fe;border-radius:5px;background:#fff;font-size:11px;">
             <option value="duration">满时长(小时)</option>
             <option value="clock">指定时刻</option>
+            <option value="idle">任务空闲(分)</option>
           </select>
           <input id="cgg-autostop-hours" type="number" min="0.2" max="23.5" step="0.5" value="3" style="width:48px;padding:1.5px 4px;border:1px solid #d8b4fe;border-radius:5px;background:#fff;font-size:11.5px;">
           <input id="cgg-autostop-clock" type="time" value="01:00" style="display:none;padding:1px 4px;border:1px solid #d8b4fe;border-radius:5px;background:#fff;font-size:11.5px;">
+          <input id="cgg-autostop-idle" type="number" min="3" max="240" step="1" value="15" title="全部代码格空闲满设定分钟后自动停卡" style="display:none;width:48px;padding:1.5px 4px;border:1px solid #d8b4fe;border-radius:5px;background:#fff;font-size:11.5px;">
         </div>
       </div>
 
@@ -2683,6 +2842,26 @@ while True:
         </label>
       </div>
 
+      <!-- 可选进阶模块：本地网关隧道热同步 (默认折叠关闭) -->
+      <details id="cgg-sync-details" style="margin-bottom:7px;padding:5px 8px;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;font-size:11px;">
+        <summary style="cursor:pointer;font-weight:600;color:#166534;display:flex;justify-content:space-between;align-items:center;list-style:none;">
+          <span>🔗 本地网关隧道热同步 (可选)</span>
+          <span id="cgg-sync-badge" style="font-size:10px;padding:1px 6px;border-radius:999px;background:#dcfce7;color:#15803d;">默认关闭</span>
+        </summary>
+        <div style="margin-top:6px;display:flex;flex-direction:column;gap:5px;">
+          <label style="display:flex;align-items:center;gap:5px;cursor:pointer;color:#14532d;font-weight:600;">
+            <input id="cgg-sync-en" type="checkbox">
+            <span>自动捕获 trycloudflare.com 并推给本机网关</span>
+          </label>
+          <input id="cgg-sync-url" type="text" placeholder="http://127.0.0.1:18088/_admin/endpoint" style="width:100%;box-sizing:border-box;padding:3px 6px;border:1px solid #86efac;border-radius:5px;background:#fff;font-size:11px;font-family:Consolas,monospace;">
+          <div style="display:flex;gap:5px;align-items:center;">
+            <input id="cgg-sync-token" type="password" placeholder="可选 Token（默认留空）" style="flex:1;padding:3px 6px;border:1px solid #86efac;border-radius:5px;background:#fff;font-size:11px;">
+            <button id="cgg-sync-now" type="button" style="padding:3px 8px;border:1px solid #22c55e;border-radius:5px;background:#fff;color:#15803d;font-size:11px;font-weight:600;cursor:pointer;white-space:nowrap;">🔄 立即同步</button>
+          </div>
+          <div id="cgg-sync-info" style="font-size:10.5px;color:#15803d;word-break:break-all;">仅限本机 127.0.0.1 / localhost，关闭时零请求。</div>
+        </div>
+      </details>
+
       <!-- 工具快捷栏 -->
       <div style="display:flex;gap:4px;margin-bottom:7px;">
         <button id="cgg-acct" title="检查本账号是否已占有 GPU" style="flex:1.5;padding:4.5px 0;border:1px dashed #94a3b8;border-radius:6px;background:#fff;color:#1d4ed8;font-size:11px;cursor:pointer;">🔎 查号内卡</button>
@@ -2697,7 +2876,7 @@ while True:
       <div id="cgg-cu" style="margin-top:4px;font-size:11px;color:#0369a1;font-weight:500;display:none;"></div>
       <div id="cgg-stats" style="margin-top:3px;font-size:11px;color:#64748b;"></div>
       <div id="cgg-log" style="margin-top:6px;max-height:115px;overflow:auto;padding:4px 6px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;font:10.5px/1.42 Consolas,monospace;color:#475569;white-space:pre-wrap;user-select:text;"></div>
-      <div style="margin-top:5px;font-size:10.5px;color:#94a3b8;text-align:center;">⚡ Gen 3 全自动版 · 一键启动 · 双向定时 · 五层防误删硬锁</div>
+      <div style="margin-top:5px;font-size:10.5px;color:#94a3b8;text-align:center;">⚡ Gen 3.1 · A100 80G校验 · 智能退避 · 空闲停卡 · 五层防误删硬锁</div>
     </div>
   `;
   document.body.appendChild(root);
@@ -2734,8 +2913,9 @@ while True:
 
   function syncStopInputVisibility() {
     const mode = $("#cgg-autostop-mode").value;
-    $("#cgg-autostop-hours").style.display = mode === "clock" ? "none" : "";
+    $("#cgg-autostop-hours").style.display = mode === "duration" ? "" : "none";
     $("#cgg-autostop-clock").style.display = mode === "clock" ? "" : "none";
+    $("#cgg-autostop-idle").style.display = mode === "idle" ? "" : "none";
     $("#cgg-start").textContent = $("#cgg-sched-en").checked ? "⏰ 预约定时开抢" : "▶️ 开始抢卡";
   }
 
@@ -2744,6 +2924,7 @@ while True:
       c.checked = prefs.rotation.includes(c.dataset.t);
     });
     $("#cgg-a100-shape").value = prefs.a100Shape || "both";
+    $("#cgg-a100-80g").checked = Boolean(prefs.a100Min80GB);
     $("#cgg-int").value = prefs.intervalMin;
     $("#cgg-max").value = prefs.maxAttempts;
     $("#cgg-autorun").value = prefs.autoRunMode || "none";
@@ -2753,10 +2934,14 @@ while True:
     $("#cgg-autostop-mode").value = prefs.autoStopMode || "duration";
     $("#cgg-autostop-hours").value = prefs.autoStopHours ?? 3;
     $("#cgg-autostop-clock").value = prefs.autoStopClock || "01:00";
+    $("#cgg-autostop-idle").value = prefs.autoStopIdleMin ?? 15;
     $("#cgg-focus-alert").checked = Boolean(prefs.focusOnGrab);
     $("#cgg-regrab-24h").checked = Boolean(prefs.autoRegrab24h);
     $("#cgg-precheck").checked = prefs.preCheckAccount !== false;
     $("#cgg-watch").checked = Boolean(prefs.idleWatch);
+    $("#cgg-sync-en").checked = Boolean(prefs.tunnelSyncEnabled);
+    $("#cgg-sync-url").value = prefs.tunnelSyncEndpoint || "http://127.0.0.1:18088/_admin/endpoint";
+    $("#cgg-sync-token").value = prefs.tunnelSyncToken || "";
     syncStopInputVisibility();
   }
 
@@ -2766,6 +2951,7 @@ while True:
       ...prefs,
       rotation,
       a100Shape: $("#cgg-a100-shape").value || "both",
+      a100Min80GB: $("#cgg-a100-80g").checked,
       intervalMin: Math.max(0.4, Number($("#cgg-int").value) || 0.5),
       maxAttempts: Math.min(999, Math.max(0, Math.floor(Number($("#cgg-max").value)) || 0)),
       autoRunMode: $("#cgg-autorun").value || "none",
@@ -2775,14 +2961,19 @@ while True:
       autoStopMode: $("#cgg-autostop-mode").value || "duration",
       autoStopHours: Math.min(23.5, Math.max(0.1, Number($("#cgg-autostop-hours").value) || 3)),
       autoStopClock: $("#cgg-autostop-clock").value || "01:00",
+      autoStopIdleMin: Math.min(240, Math.max(3, Math.floor(Number($("#cgg-autostop-idle").value) || 15))),
       focusOnGrab: $("#cgg-focus-alert").checked,
       autoRegrab24h: $("#cgg-regrab-24h").checked,
       preCheckAccount: $("#cgg-precheck").checked,
       idleWatch: $("#cgg-watch").checked,
+      tunnelSyncEnabled: $("#cgg-sync-en").checked,
+      tunnelSyncEndpoint: ($("#cgg-sync-url").value || "http://127.0.0.1:18088/_admin/endpoint").trim(),
+      tunnelSyncToken: ($("#cgg-sync-token").value || "").trim(),
     };
     $("#cgg-int").value = prefs.intervalMin;
     $("#cgg-max").value = prefs.maxAttempts;
     $("#cgg-autostop-hours").value = prefs.autoStopHours;
+    $("#cgg-autostop-idle").value = prefs.autoStopIdleMin;
     syncStopInputVisibility();
     savePrefsStorage(prefs);
     return rotation;
@@ -2797,11 +2988,15 @@ while True:
     "#cgg-precheck",
     "#cgg-watch",
     "#cgg-a100-shape",
+    "#cgg-a100-80g",
     "#cgg-int",
     "#cgg-max",
     "#cgg-autorun",
     "#cgg-sched-en",
     "#cgg-sched-time",
+    "#cgg-sync-en",
+    "#cgg-sync-url",
+    "#cgg-sync-token",
   ].forEach((sel) => {
     $(sel)?.addEventListener("change", () => {
       readPrefsFromUi();
@@ -2809,10 +3004,16 @@ while True:
         S.watching = Boolean(prefs.idleWatch || prefs.autoRegrab24h);
         saveSession();
       }
+      render();
     });
   });
 
-  ["#cgg-autostop-en", "#cgg-autostop-mode", "#cgg-autostop-hours", "#cgg-autostop-clock"].forEach((sel) => {
+  $("#cgg-sync-now").onclick = () => {
+    readPrefsFromUi();
+    scanAndSyncTunnelEndpoint(true);
+  };
+
+  ["#cgg-autostop-en", "#cgg-autostop-mode", "#cgg-autostop-hours", "#cgg-autostop-clock", "#cgg-autostop-idle"].forEach((sel) => {
     $(sel)?.addEventListener("change", () => {
       readPrefsFromUi();
       if (!prefs.autoStopEnabled) {
@@ -2880,7 +3081,10 @@ while True:
     }
     if (S.autoStopAt > now) {
       const hm = new Date(S.autoStopAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-      schedParts.push(`🛑 定时关卡: ${hm} (剩 ${formatCountdown(S.autoStopAt - now)})`);
+      const tag = prefs.autoStopMode === "idle" ? "🛑 空闲停卡" : "🛑 定时关卡";
+      schedParts.push(`${tag}: ${hm} (剩 ${formatCountdown(S.autoStopAt - now)})`);
+    } else if (prefs.autoStopEnabled && prefs.autoStopMode === "idle" && view.conn === "connected") {
+      schedParts.push(`🛑 空闲停卡待命中 (任务跑完空闲 ${prefs.autoStopIdleMin || 15}m 停卡)`);
     }
     if (schedParts.length) {
       schedBar.style.display = "flex";
@@ -2889,13 +3093,37 @@ while True:
       schedBar.style.display = "none";
     }
 
+    const syncBadge = $("#cgg-sync-badge");
+    const syncInfo = $("#cgg-sync-info");
+    if (syncBadge) {
+      if (!prefs.tunnelSyncEnabled) {
+        syncBadge.textContent = "默认关闭";
+        syncBadge.style.background = "#e2e8f0";
+        syncBadge.style.color = "#475569";
+      } else if (S.lastSyncedTunnelUrl) {
+        syncBadge.textContent = S.tunnelSyncStatus || "已同步";
+        syncBadge.style.background = "#dcfce7";
+        syncBadge.style.color = "#15803d";
+      } else {
+        syncBadge.textContent = "监听中";
+        syncBadge.style.background = "#dbeafe";
+        syncBadge.style.color = "#1d4ed8";
+      }
+    }
+    if (syncInfo) {
+      syncInfo.textContent = S.lastSyncedTunnelUrl
+        ? `最新已同步：${S.lastSyncedTunnelUrl}`
+        : S.tunnelSyncStatus || "仅限本机 127.0.0.1 / localhost，关闭时零请求。";
+    }
+
     const br = inspectBridge();
     const ui = br?.net?.userInfo;
     const blkCount = br?.net?.blockedCount || 0;
     const cuEl = $("#cgg-cu");
     if (ui && ui.cu != null) {
+      const est = formatCuEstimate(ui.cu, ui.burnRate, prefs.rotation);
       cuEl.style.display = "";
-      cuEl.textContent = `💳 ${ui.cu.toFixed(1)} CU ｜ ${ui.burnRate}/h ｜ 会话:${ui.activeCount}${blkCount ? " ｜ 拦降级:" + blkCount : ""}`;
+      cuEl.textContent = `💳 ${ui.cu.toFixed(1)} CU${est ? " (" + est + ")" : ""} ｜ ${ui.burnRate}/h ｜ 会话:${ui.activeCount}${blkCount ? " ｜ 拦降级:" + blkCount : ""}`;
     } else if (blkCount > 0) {
       cuEl.style.display = "";
       cuEl.textContent = `🛡️ 已拦截后台降级回退：${blkCount} 次`;
@@ -2905,7 +3133,14 @@ while True:
     const stats = Object.entries(S.stats || {})
       .map(([k, v]) => `${k}×${v}`)
       .join("  ");
-    $("#cgg-stats").textContent = stats ? `累计尝试：${stats}` : "";
+    const hist = summarizeHitHistory();
+    const rateParts = [];
+    if (hist.h24.total > 0) rateParts.push(`24h:${hist.h24.hits}/${hist.h24.total}(${Math.round((hist.h24.hits / hist.h24.total) * 100)}%)`);
+    if (hist.d7.total > 0) rateParts.push(`7d:${hist.d7.hits}/${hist.d7.total}(${Math.round((hist.d7.hits / hist.d7.total) * 100)}%)`);
+    const statSegments = [];
+    if (stats) statSegments.push(`本次：${stats}`);
+    if (rateParts.length) statSegments.push(`命中率：${rateParts.join(" · ")}`);
+    $("#cgg-stats").textContent = statSegments.join(" ｜ ");
     const logText = S.log.join("\n");
     if (logText !== lastLogText) {
       $("#cgg-log").textContent = logText;
