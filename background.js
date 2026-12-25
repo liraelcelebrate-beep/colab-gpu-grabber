@@ -1,15 +1,17 @@
-// GPU 抢卡助手 - 第三代后台服务与定时调度引擎 (Manifest V3) v3.1.1
+// GPU 抢卡助手 - 第三代后台服务、定时调度与可选推送引擎 (Manifest V3) v3.2.0
 // 职责：
 // 1) 抢到卡时可将目标窗口拉到屏幕最前端激活 + 发送常驻桌面通知；
 // 2) 双向精准定时唤醒（chrome.alarms）：支持「定时预约开抢」与「定时/空闲自动关卡停费（含 60s 预警）」；
 // 3) 任一标签抢到卡时自动停止同窗口其它抢卡标签；
 // 4) 仅在用户主动点击「🔄 检查更新」按钮时查询 GitHub Releases 最新版本（平时零后台联网）；
-// 5) [v3.1.0 可选功能 · 默认关闭] 仅允许向本机回环地址 (127.0.0.1 / localhost) 热推送捕获的 trycloudflare.com 隧道地址。
+// 5) [可选 · 默认关闭] 仅允许向本机回环地址 (127.0.0.1 / localhost) 热推送捕获的 trycloudflare.com 隧道地址；
+// 6) [v3.2.0 可选 · 默认关闭] 手机 Webhook 推送（Bark / Telegram / 飞书 / 钉钉 / 企业微信 / Server酱 / Discord / ntfy / 自定义 HTTPS）。
 
 const GITHUB_LATEST_API = "https://api.github.com/repos/liraelcelebrate-beep/colab-gpu-grabber/releases/latest";
 const ALARM_PREFIX = "cgg_v3_";
 const LOCAL_GATEWAY_RE = /^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d{1,5})?(?:\/[^\s]*)?$/i;
 const TUNNEL_URL_RE = /^https:\/\/[a-z0-9-]+\.trycloudflare\.com\/?$/i;
+const WEBHOOK_URL_RE = /^(?:https:\/\/[^\s]+|http:\/\/(?:127\.0\.0\.1|localhost)(?::\d{1,5})?\/[^\s]*)$/i;
 let lastAlertTab = null; // { tabId, windowId }
 
 function bringTabToFront(target) {
@@ -33,6 +35,143 @@ async function clearTabAlarms(tabId) {
       }
     }
   } catch {}
+}
+
+function resolveWebhookChannel(url, explicitType) {
+  const t = String(explicitType || "auto").toLowerCase();
+  if (t && t !== "auto") return t;
+  const u = String(url || "").toLowerCase();
+  if (u.includes("api.day.app")) return "bark";
+  if (u.includes("api.telegram.org")) return "telegram";
+  if (u.includes("open.feishu.cn") || u.includes("open.larksuite.com")) return "feishu";
+  if (u.includes("oapi.dingtalk.com")) return "dingtalk";
+  if (u.includes("qyapi.weixin.qq.com")) return "wecom";
+  if (u.includes("sctapi.ftqq.com")) return "serverchan";
+  if (u.includes("discord.com/api/webhooks") || u.includes("discordapp.com/api/webhooks")) return "discord";
+  if (u.includes("ntfy.sh")) return "ntfy";
+  return "custom";
+}
+
+function buildWebhookRequest(webhookUrl, channel, payload) {
+  const title = String(payload.title || "GPU 抢卡助手").slice(0, 140);
+  const message = String(payload.message || "").slice(0, 1000);
+  const eventKind = String(payload.eventKind || "info");
+  const fullText = message ? `${title}\n${message}` : title;
+  const cleanUrl = String(webhookUrl || "").trim();
+
+  if (channel === "bark") {
+    return {
+      url: cleanUrl.replace(/\/+$/, ""),
+      init: {
+        method: "POST",
+        headers: { "Content-Type": "application/json; charset=utf-8" },
+        body: JSON.stringify({
+          title,
+          body: message || title,
+          group: "ColabGPU",
+          sound: eventKind === "grabbed" ? "minuet" : "bell",
+        }),
+      },
+    };
+  }
+
+  if (channel === "telegram") {
+    let targetUrl = cleanUrl;
+    let chatId = "";
+    try {
+      const parsed = new URL(cleanUrl);
+      chatId = parsed.searchParams.get("chat_id") || "";
+      if (chatId) {
+        parsed.searchParams.delete("chat_id");
+        parsed.searchParams.delete("text");
+        targetUrl = parsed.toString();
+      }
+    } catch {}
+    const bodyObj = chatId ? { chat_id: chatId, text: fullText } : { text: fullText };
+    return {
+      url: targetUrl,
+      init: {
+        method: "POST",
+        headers: { "Content-Type": "application/json; charset=utf-8" },
+        body: JSON.stringify(bodyObj),
+      },
+    };
+  }
+
+  if (channel === "feishu") {
+    return {
+      url: cleanUrl,
+      init: {
+        method: "POST",
+        headers: { "Content-Type": "application/json; charset=utf-8" },
+        body: JSON.stringify({ msg_type: "text", content: { text: fullText } }),
+      },
+    };
+  }
+
+  if (channel === "dingtalk" || channel === "wecom") {
+    return {
+      url: cleanUrl,
+      init: {
+        method: "POST",
+        headers: { "Content-Type": "application/json; charset=utf-8" },
+        body: JSON.stringify({ msgtype: "text", text: { content: fullText } }),
+      },
+    };
+  }
+
+  if (channel === "serverchan") {
+    const form = new URLSearchParams();
+    form.set("title", title);
+    form.set("desp", message || title);
+    return {
+      url: cleanUrl,
+      init: {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded; charset=utf-8" },
+        body: form.toString(),
+      },
+    };
+  }
+
+  if (channel === "discord") {
+    return {
+      url: cleanUrl,
+      init: {
+        method: "POST",
+        headers: { "Content-Type": "application/json; charset=utf-8" },
+        body: JSON.stringify({ content: `**${title}**\n${message}` }),
+      },
+    };
+  }
+
+  if (channel === "ntfy") {
+    return {
+      url: cleanUrl,
+      init: {
+        method: "POST",
+        headers: { "Content-Type": "text/plain; charset=utf-8" },
+        body: fullText,
+      },
+    };
+  }
+
+  return {
+    url: cleanUrl,
+    init: {
+      method: "POST",
+      headers: { "Content-Type": "application/json; charset=utf-8" },
+      body: JSON.stringify({
+        event: eventKind,
+        title,
+        message,
+        gpu: String(payload.gpu || ""),
+        cu: payload.cu ?? null,
+        source: "colab-gpu-grabber-v3.2.0",
+        timestamp: new Date().toISOString(),
+      }),
+    },
+  };
 }
 
 chrome.tabs.onRemoved.addListener((tabId) => {
@@ -117,7 +256,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     const opts = {
       type: "basic",
       iconUrl: "icons/icon128.png",
-      title: msg.title || "GPU 抢卡助手 (Gen 3)",
+      title: msg.title || "GPU 抢卡助手 (Gen 3.2)",
       message: msg.message || "",
       priority: 2,
       requireInteraction: Boolean(msg.sticky),
@@ -177,7 +316,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           body: JSON.stringify({
             upstream_base: upstreamBase,
             gpu: String(msg.gpu || ""),
-            source: "colab-gpu-grabber-v3.1.1",
+            source: "colab-gpu-grabber-v3.2.0",
             updated_at: new Date().toISOString(),
           }),
           signal: ctrl.signal,
@@ -192,6 +331,43 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse({
           ok: false,
           error: e?.name === "AbortError" ? "连接本地网关超时 (5s)" : e?.message || String(e),
+        });
+      } finally {
+        clearTimeout(timer);
+      }
+    })();
+    return true;
+  }
+
+  if (msg.type === "sendWebhook") {
+    (async () => {
+      const webhookUrl = String(msg.webhookUrl || "").trim();
+      if (!WEBHOOK_URL_RE.test(webhookUrl)) {
+        sendResponse({ ok: false, error: "Webhook 地址无效（仅支持 https:// 或本机 127.0.0.1/localhost）" });
+        return;
+      }
+      const channel = resolveWebhookChannel(webhookUrl, msg.webhookType);
+      const reqSpec = buildWebhookRequest(webhookUrl, channel, msg);
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 8000);
+      try {
+        const res = await fetch(reqSpec.url, { ...reqSpec.init, signal: ctrl.signal });
+        const text = await res.text().catch(() => "");
+        if (!res.ok) {
+          sendResponse({
+            ok: false,
+            channel,
+            status: res.status,
+            error: `推送返回 HTTP ${res.status}${text ? ": " + text.slice(0, 100) : ""}`,
+          });
+          return;
+        }
+        sendResponse({ ok: true, channel, status: res.status });
+      } catch (e) {
+        sendResponse({
+          ok: false,
+          channel,
+          error: e?.name === "AbortError" ? "Webhook 推送超时 (8s)" : e?.message || String(e),
         });
       } finally {
         clearTimeout(timer);

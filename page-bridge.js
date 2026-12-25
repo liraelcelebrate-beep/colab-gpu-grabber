@@ -1,14 +1,14 @@
-// GPU 抢卡助手 - 第三代 MAIN 世界状态桥、五层防误删硬锁与笔记本一键执行引擎 (page-bridge.js) v3.1.1
-// 多重防误删保障（Fail-Closed 架构）+ Gen 3.1 升级能力：
+// GPU 抢卡助手 - 第三代 MAIN 世界状态桥、五层防误删硬锁与笔记本一键执行引擎 (page-bridge.js) v3.2.0
+// 多重防误删保障（Fail-Closed 架构）+ Gen 3.2 升级能力：
 // 1) 旁路实时采集 GetUserInfo / ListAssignments / CreateAssignment / GetAssignment / /api/colab/resources（含真实 GPU 显存 GiB）；
 // 2) 直接读取 kernel.getEndpoint() / getCurrentSession() / runtime 获取真实硬件型号，杜绝未渲染完误判为 CPU；
 // 3) 自动释放前缀哨兵（unassignCurrent）：多源交叉核验，遇到任何受保护高配卡或未证实低配卡直接硬阻断删除；
-//    v3.1.0 新增受控低显存 A100 (40GB < 60GB) 校验：仅在用户显式勾选「仅收 A100 80GB」且权威显存证实为 40GB 时方放行单次释放令牌；
+//    受控低显存 A100 (40GB < 60GB) 校验：仅在用户显式勾选「仅收 A100 80GB」且权威显存证实为 40GB 时方放行单次释放令牌；
 // 4) 网络层（fetch + XHR）对 RuntimeService/DeleteAssignment 实施单次加密令牌与高配卡 ID 硬拦截；
-// 5) Gen 3.1 新增：笔记本单元格输出隧道 URL 扫描（可选本地网关热同步）与精准 GPU 显存探测。
+// 5) Gen 3.2 新增：笔记本硬件元数据读取、后端活跃会话轻量探测（识别标签页 WS 假断连）、单元格输出隧道 URL 扫描与精准 GPU 显存探测。
 (() => {
   "use strict";
-  const VER = "3.1.1";
+  const VER = "3.2.0";
   if (window.__cggMainBridgeVer === VER) return;
   window.__cggMainBridgeV11 = true;
   window.__cggMainBridgeVer = VER;
@@ -496,11 +496,29 @@
       if (k?.getState) kernelState = String(k.getState() || "");
     } catch {}
 
+    let notebookMeta = null;
+    try {
+      const nb = getNotebook();
+      const meta =
+        (typeof nb?.getMetadata === "function" ? nb.getMetadata() : null) ||
+        nb?.model?.metadata ||
+        nb?.getModel?.()?.metadata ||
+        null;
+      if (meta && typeof meta === "object") {
+        notebookMeta = {
+          accelerator: String(meta.accelerator || ""),
+          gpuClass: String(meta.gpuClass || meta.gpu_class || ""),
+          machineShape: String(meta.machine_shape || meta.machineShape || ""),
+        };
+      }
+    } catch {}
+
     return {
       sessions,
       current,
       connectState: btn?.connectState ? String(btn.connectState) : "",
       kernelState,
+      notebookMeta,
       net,
       guard,
     };

@@ -1,14 +1,15 @@
-// GPU 抢卡助手 (for Google Colab) v3.1.1 [GEN 3.1 · 第三代全自动工作站]
-// v3.1.1 核心升级：
-// 1) 🫧 迷你悬浮胶囊/可缩小模式 + 紧凑缩放 + 视口自适应滚动（彻底解决高分屏缩放下面板顶部被顶出屏幕的问题）；
-// 2) 🎯 A100 显存下限过滤（可选仅收 80GB，拒收 40GB 残血卡，走五层硬锁受控令牌释放重抢）；
-// 3) 🛡️ 错误分级智能退避（AssignFailure 保持极速，HTTP 429 指数退避，长空窗自动巡航防风控）；
-// 4) 🔍 超时“迟到孤儿卡”静默对账认领 + 自动放行「不受信任笔记本 · 仍然运行 (Run anyway)」弹窗；
-// 5) 🛑 三模定时关卡停费（满时长 / 指定时刻 / 任务空闲 N 分钟自动停卡，均带 60s 预警与一键取消）+ 鼠标活跃礼让；
-// 6) 📊 剩余 CU 可用小时折算 + 本地 24h/7d 命中率统计 + 可选本地网关 trycloudflare.com 隧道热同步（自动过滤旧输出防误推）。
+// GPU 抢卡助手 (for Google Colab) v3.2.0 [GEN 3.2 · 第三代全自动工作站]
+// v3.2.0 核心升级：
+// 1) 🎯 弹窗强隔离 + 切卡闭环校验（彻底根治笔记本正文含 L4/T4/A100 导致切卡误点卡在 T4 的问题，Issue #2）；
+// 2) 🌐 语言无关 DOM 菜单定位 + 折叠顶栏自恢复 + 连接下拉回退 + 短窗口防裁切（根治 30s 未就绪，Issue #1）；
+// 3) 🟡 后台标签页 WebSocket 假断连智能识别（后端 GPU 仍在计费时不误判关机或误触发 24h 续抢）；
+// 4) 🔥 动态热池智能加权（多卡连抢时连空 12 轮的死卡降频为每 3 轮顺带探查，集中火力抢热池卡）；
+// 5) 📊 本地 7 天「卡型 × 小时段」放货热力统计 + 24h 迷你柱状图，指导预约开抢精准卡点；
+// 6) 🔔 可选手机 Webhook 实时推送（默认关闭；支持 Bark / Telegram / 飞书 / 钉钉 / 企业微信 / Server酱 / Discord / ntfy）；
+// 7) 🩺 一键「复制脱敏诊断包」（自动剔除邮箱/文件 ID/密钥），方便快速排障与社区反馈。
 (() => {
   "use strict";
-  const CURRENT_VER = "3.1.1";
+  const CURRENT_VER = "3.2.0";
   if (window.top !== window) return;
   if (window.__colabGpuGrabberVer === CURRENT_VER) return;
   if (window.__cggTimerId) {
@@ -45,6 +46,7 @@
     rotation: ["H100", "G4", "A100"], // 默认只勾 H100/G4/A100；L4/T4 可按需手动勾选
     a100Shape: "both", // "both" | "s" | "hm"
     a100Min80GB: false, // 可选：A100 仅接受 80GB，拒收 40GB 残血卡
+    hotPoolFocus: true, // v3.2.0：多卡连抢时，连续空窗 12+ 轮的冷卡自动降频为每 3 轮顺带探 1 次
     intervalMin: 0.5,
     maxAttempts: 0,
     waitSec: 55,
@@ -63,6 +65,9 @@
     tunnelSyncEnabled: false, // 可选功能（默认关闭）：自动捕获 trycloudflare.com 并同步本机 127.0.0.1 网关
     tunnelSyncEndpoint: "http://127.0.0.1:18088/_admin/endpoint",
     tunnelSyncToken: "",
+    webhookEnabled: false, // v3.2.0 可选功能（默认关闭）：手机端 Webhook 推送
+    webhookType: "auto", // "auto" | "bark" | "telegram" | "feishu" | "dingtalk" | "wecom" | "serverchan" | "discord" | "ntfy" | "custom"
+    webhookUrl: "",
     panelMode: "full", // "full" | "bar" | "pill" (迷你悬浮球/胶囊模式)
     compactMode: false, // 紧凑缩放模式，适配小屏/高缩放笔记本视口
   };
@@ -70,6 +75,8 @@
   const STATE_DEFAULTS = {
     running: false,
     watching: false,
+    wsDetached: false,
+    wsDetachedLogged: false,
     scheduledStartAt: 0,
     autoStopAt: 0,
     autoStopWarned: false,
@@ -84,6 +91,7 @@
     consecEmptyRounds: 0,
     consecRateLimit: 0,
     lastErrorKind: "none", // "none" | "no_stock" | "rate_limit" | "server_err" | "bad_shape"
+    cardMissStreak: {},
     nextAt: 0,
     weConnected: false,
     preChecked: false,
@@ -91,6 +99,7 @@
     stats: {},
     lastSyncedTunnelUrl: "",
     tunnelSyncStatus: "",
+    webhookStatus: "",
     statusText: "空闲",
     log: [],
   };
@@ -224,7 +233,7 @@ while True:
       chrome.storage.local.get(["cgg_prefs", HISTORY_KEY], (res) => {
         if (Array.isArray(res?.[HISTORY_KEY])) {
           const cutoff = Date.now() - 7 * 86400000;
-          hitHistory = res[HISTORY_KEY].filter((x) => x && Number(x.ts) >= cutoff).slice(-500);
+          hitHistory = res[HISTORY_KEY].filter((x) => x && Number(x.ts) >= cutoff).slice(-1500);
         }
         cb(res?.cgg_prefs || null);
       });
@@ -232,7 +241,7 @@ while True:
       try {
         const rawH = JSON.parse(localStorage.getItem(HISTORY_KEY) || "[]");
         const cutoff = Date.now() - 7 * 86400000;
-        if (Array.isArray(rawH)) hitHistory = rawH.filter((x) => x && Number(x.ts) >= cutoff).slice(-500);
+        if (Array.isArray(rawH)) hitHistory = rawH.filter((x) => x && Number(x.ts) >= cutoff).slice(-1500);
       } catch {}
       try {
         cb(JSON.parse(localStorage.getItem(LOCAL_PREF_KEY) || "null"));
@@ -242,13 +251,13 @@ while True:
     }
   }
 
-  // 本地 24h / 7d 命中率持久化统计（纯本地存储，零联网）
+  // 本地 24h / 7d 命中率与「卡型 × 小时段」放货热力持久化统计（纯本地存储，零联网）
   let hitHistory = [];
   const REF_CU_RATES = { G4: 9.5, H100: 17.5, A100: 11.5, L4: 2.2, T4: 1.2 };
 
   function saveHistoryStorage() {
     const cutoff = Date.now() - 7 * 86400000;
-    hitHistory = hitHistory.filter((x) => x && Number(x.ts) >= cutoff).slice(-500);
+    hitHistory = hitHistory.filter((x) => x && Number(x.ts) >= cutoff).slice(-1500);
     if (IS_EXT && chrome.storage?.local) {
       chrome.storage.local.set({ [HISTORY_KEY]: hitHistory });
     } else {
@@ -256,6 +265,13 @@ while True:
         localStorage.setItem(HISTORY_KEY, JSON.stringify(hitHistory));
       } catch {}
     }
+  }
+
+  function clearHitHistory() {
+    hitHistory = [];
+    saveHistoryStorage();
+    addLog("🧹 已清空本地 7 天放货热力统计记录");
+    render();
   }
 
   function recordAttemptOutcome(gpuType, ok) {
@@ -271,6 +287,7 @@ while True:
     const h24 = { hits: 0, total: 0 };
     const d7 = { hits: 0, total: 0 };
     const byGpu = {};
+    const byHour = Array.from({ length: 24 }, (_, hour) => ({ hour, hits: 0, total: 0 }));
     for (const item of hitHistory) {
       if (!item || Number(item.ts) < d7Cut) continue;
       d7.total++;
@@ -283,8 +300,17 @@ while True:
       if (!byGpu[g]) byGpu[g] = { hits: 0, total: 0 };
       byGpu[g].total++;
       if (item.ok) byGpu[g].hits++;
+      const hr = new Date(Number(item.ts)).getHours();
+      if (hr >= 0 && hr < 24) {
+        byHour[hr].total++;
+        if (item.ok) byHour[hr].hits++;
+      }
     }
-    return { h24, d7, byGpu };
+    const topHours = byHour
+      .filter((h) => h.hits > 0)
+      .sort((a, b) => b.hits - a.hits || b.hits / Math.max(1, b.total) - a.hits / Math.max(1, a.total))
+      .slice(0, 4);
+    return { h24, d7, byGpu, byHour, topHours };
   }
 
   function formatCuEstimate(cu, burnRate, rotation) {
@@ -345,13 +371,53 @@ while True:
     S.log = S.log.slice(0, 80);
     saveSession();
     render();
-    console.log("[GPU抢卡助手 Gen3 v3.1]", msg);
+    console.log("[GPU抢卡助手 Gen3.2 v3.2]", msg);
   }
 
   function sendExtMsg(payload) {
     if (IS_EXT && chrome.runtime?.sendMessage) {
       chrome.runtime.sendMessage(payload).catch(() => {});
     }
+  }
+
+  function sendWebhookAlert(eventKind, title, message, opts = {}) {
+    const manualTest = Boolean(opts.manualTest);
+    const url = String(prefs.webhookUrl || "").trim();
+    if (!url || (!manualTest && !prefs.webhookEnabled)) {
+      if (manualTest) return Promise.resolve({ ok: false, error: "请先填写有效的 Webhook 地址" });
+      return Promise.resolve({ ok: false, skipped: true });
+    }
+    if (!IS_EXT || !chrome.runtime?.sendMessage) {
+      return Promise.resolve({ ok: false, error: "仅扩展模式支持后台 Webhook 推送" });
+    }
+    const ui = inspectBridge()?.net?.userInfo;
+    return new Promise((resolve) => {
+      chrome.runtime.sendMessage(
+        {
+          type: "sendWebhook",
+          webhookUrl: url,
+          webhookType: prefs.webhookType || "auto",
+          eventKind,
+          title,
+          message,
+          gpu: opts.gpu || S.grabbedGpu || "",
+          cu: ui?.cu ?? null,
+        },
+        (res) => {
+          const out = chrome.runtime.lastError
+            ? { ok: false, error: chrome.runtime.lastError.message }
+            : res || { ok: false, error: "后台未响应" };
+          if (out.ok) {
+            S.webhookStatus = `最近推送成功 ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} (${out.channel || "ok"})`;
+          } else {
+            S.webhookStatus = `推送失败: ${(out.error || "未知").slice(0, 36)}`;
+          }
+          saveSession();
+          render();
+          resolve(out);
+        }
+      );
+    });
   }
 
   function playChime(freqs = [880], stepMs = 180) {
@@ -557,6 +623,18 @@ while True:
     return true;
   }
 
+  // 短窗口/缩放视口容错可见性（用于下拉菜单项与弹窗内部控件：允许轻微超出底边，点击前自动 scrollIntoView）
+  function isRenderedInDom(el, minW = 4, minH = 4) {
+    if (!el || !el.getBoundingClientRect) return false;
+    const r = el.getBoundingClientRect();
+    if (r.width < minW || r.height < minH) return false;
+    for (let p = el; p && p.nodeType === 1; p = parentOf(p)) {
+      const cs = getComputedStyle(p);
+      if (cs.display === "none" || cs.visibility === "hidden" || Number(cs.opacity) < 0.05) return false;
+    }
+    return true;
+  }
+
   function ownText(el) {
     let t = "";
     for (const n of el.childNodes) if (n.nodeType === 3) t += n.textContent;
@@ -595,21 +673,23 @@ while True:
     return false;
   }
 
-  function findIn(root, re) {
-    const hits = deepAll("*", root).filter((e) => !e.closest?.("#cgg-root") && matchControlText(e, re) && onScreen(e));
+  function findIn(root, re, relaxViewport = false) {
+    const vis = relaxViewport ? isRenderedInDom : onScreen;
+    const hits = deepAll("*", root).filter((e) => !e.closest?.("#cgg-root") && matchControlText(e, re) && vis(e));
     return hits.length ? hits[hits.length - 1] : null;
   }
 
-  function findFirstIn(root, re) {
-    const hits = deepAll("*", root).filter((e) => !e.closest?.("#cgg-root") && matchControlText(e, re) && onScreen(e));
+  function findFirstIn(root, re, relaxViewport = false) {
+    const vis = relaxViewport ? isRenderedInDom : onScreen;
+    const hits = deepAll("*", root).filter((e) => !e.closest?.("#cgg-root") && matchControlText(e, re) && vis(e));
     return hits.length ? hits[0] : null;
   }
 
   const find = (re) => findIn(document, re);
 
-  async function waitFind(re, ms = 5000, root = document) {
+  async function waitFind(re, ms = 5000, root = document, relaxViewport = false) {
     for (const end = Date.now() + ms; Date.now() < end; await sleep(220)) {
-      const el = findIn(root, re);
+      const el = findIn(root, re, relaxViewport);
       if (el) return el;
     }
     return null;
@@ -945,7 +1025,7 @@ while True:
     if (!d) return null;
     const text = textOf(d).slice(0, 260);
     if (!text) return null;
-    if (/^(更改运行时类型|Change runtime type|正在进行的会话|Active sessions)/i.test(text)) return null;
+    if (/^(更改运行时类型|變更執行階段類型|Change runtime type|ランタイムのタイプを変更|런타임 유형 변경|正在进行的会话|正在進行的工作階段|Active sessions)/i.test(text)) return null;
 
     if (/captcha|机器人|robot|人机验证|verify you are human/i.test(text)) {
       return { kind: "captcha", text: text.slice(0, 120), el: d };
@@ -1056,23 +1136,98 @@ while True:
     return false;
   }
 
-  // ---------------- Colab 菜单动作与无弹窗会话核查 ----------------
+  // ---------------- Colab 菜单动作（多语言/ID优先/折叠顶栏自恢复/连接下拉回退）与无弹窗会话核查 ----------------
+  const RUNTIME_MENU_TEXT_RE = /^(代码执行程序|程式碼執行階段|執行階段|Runtime|运行时|ランタイム|런타임)$/i;
+  const CHANGE_RUNTIME_RE = /^(更改运行时类型|變更執行階段類型|Change runtime type|ランタイムのタイプを変更|런타임 유형 변경)$/i;
+  const MANAGE_SESSIONS_RE = /^(管理会话|管理工作階段|Manage sessions|セッションを管理|세션 관리)$/i;
+  const DISCONNECT_DELETE_RE = /^(断开连接并删除运行时|中斷連線並刪除執行階段|Disconnect and delete runtime|ランタイムを接続解除して削除|런타임 연결 해제 및 삭제)$/i;
+  const RUNTIME_DLG_RE = /(更改运行时类型|變更執行階段類型|Change runtime type|ランタイムのタイプを変更|런타임 유형 변경|硬件加速器|硬體加速器|Hardware accelerator|ハードウェア\s*アクセラレータ|하드웨어\s*가속기)/i;
+  const RADIO_SEL = "md-radio, mwc-radio, [role=radio], input[type=radio]";
+
+  function findRuntimeMenuButton() {
+    // 优先级 1：语言无关的 Colab 原生 DOM ID（不受繁中/日韩文/浏览器自动翻译影响）
+    const byId = deepAll("#runtime-menu-button, [id='runtime-menu-button'], colab-menu-button[id*='runtime']").find(
+      (e) => !e.closest?.("#cgg-root") && onScreen(e)
+    );
+    if (byId) return byId;
+    // 优先级 2：多语言菜单文本匹配
+    return find(RUNTIME_MENU_TEXT_RE);
+  }
+
+  function findConnectDropdownButton() {
+    const host = document.querySelector("colab-connect-button");
+    if (!host) return null;
+    const candidates = deepAll("button, colab-toolbar-button, md-icon-button, [role=button]", host).filter(
+      (e) => !e.closest?.("#cgg-root") && isRenderedInDom(e, 10, 10)
+    );
+    const byAria = candidates.find((e) => {
+      const label = (
+        (e.getAttribute?.("aria-label") || "") +
+        " " +
+        (e.getAttribute?.("title") || "") +
+        " " +
+        (e.id || "")
+      ).trim();
+      return /connect-dropdown|additional\s+connection|其他连接选项|其他連線選項|その他の接続オプション|추가\s*연결\s*옵션|下拉|dropdown/i.test(label) || e.getAttribute?.("aria-haspopup") === "menu";
+    });
+    if (byAria) return byAria;
+    // 若存在多个按钮，右侧小箭头通常是最后一个可点击控件
+    return candidates.length >= 2 ? candidates[candidates.length - 1] : null;
+  }
+
+  async function tryExpandCollapsedHeader() {
+    const toggle = deepAll(
+      "#toggle-header-button, [id*='toggle-header'], [aria-label*='切换标题'], [aria-label*='切換標題'], [aria-label*='Toggle header' i], [title*='Toggle header' i]"
+    ).find((e) => !e.closest?.("#cgg-root") && onScreen(e));
+    if (!toggle) return false;
+    fire(clickable(toggle));
+    await sleep(450);
+    return Boolean(findRuntimeMenuButton());
+  }
+
   async function openRuntimeMenuItem(re) {
-    const menu = find(/^(代码执行程序|Runtime|运行时)$/);
-    if (!menu) return "未找到顶部「代码执行程序 / Runtime」菜单";
-    fire(menu);
-    const item = await waitFind(re, 3200);
-    if (!item) {
-      pressEscape();
-      return "菜单中未找到目标项";
+    let menu = findRuntimeMenuButton();
+    if (!menu) {
+      await tryExpandCollapsedHeader();
+      menu = findRuntimeMenuButton();
     }
-    const target = clickable(item);
-    if (target.disabled || target.getAttribute?.("aria-disabled") === "true") {
-      pressEscape();
-      return "菜单项当前不可用(disabled)";
+
+    const tryTriggerAndClickItem = async (triggerEl) => {
+      if (!triggerEl) return { ok: false, reason: "missing_trigger" };
+      fire(clickable(triggerEl));
+      const item = await waitFind(re, 3200, document, true);
+      if (!item) {
+        pressEscape();
+        await sleep(180);
+        return { ok: false, reason: "item_not_found" };
+      }
+      const target = clickable(item);
+      if (target.disabled || target.getAttribute?.("aria-disabled") === "true") {
+        pressEscape();
+        await sleep(180);
+        return { ok: false, reason: "disabled" };
+      }
+      try { target.scrollIntoView?.({ block: "nearest", inline: "nearest" }); } catch {}
+      await sleep(80);
+      fire(target);
+      return { ok: true };
+    };
+
+    if (menu) {
+      const firstTry = await tryTriggerAndClickItem(menu);
+      if (firstTry.ok) return "ok";
+      if (firstTry.reason === "disabled") return "菜单项当前不可用(disabled)";
     }
-    fire(target);
-    return "ok";
+
+    // 回退路径：顶部菜单被折叠或菜单项未出现时，改走右上角连接按钮旁的下拉箭头
+    const connDrop = findConnectDropdownButton();
+    if (connDrop) {
+      const fb = await tryTriggerAndClickItem(connDrop);
+      if (fb.ok) return "ok";
+      if (fb.reason === "disabled") return "菜单项当前不可用(disabled)";
+    }
+
+    return menu ? "菜单中未找到目标项（请检查浏览器窗口高度或刷新页面）" : "未找到顶部「代码执行程序 / Runtime」菜单或连接下拉按钮（如折叠了顶栏请展开）";
   }
 
   async function backendReachable(timeoutMs = 6000) {
@@ -1106,7 +1261,7 @@ while True:
 
     internalDialogOpen = true;
     try {
-      const r = await openRuntimeMenuItem(/^(管理会话|Manage sessions)$/i);
+      const r = await openRuntimeMenuItem(MANAGE_SESSIONS_RE);
       if (r !== "ok") return { ok: false, error: r, sessions: [] };
 
       let inner = null;
@@ -1157,63 +1312,183 @@ while True:
     T4: /^T4(\s*GPU)?$/i,
   };
 
+  function isRadioSelected(radio) {
+    if (!radio) return false;
+    if (radio.checked === true || radio.selected === true) return true;
+    if (radio.getAttribute?.("aria-checked") === "true") return true;
+    const inner = radio.shadowRoot?.querySelector?.('input[type="radio"]');
+    if (inner && inner.checked === true) return true;
+    return false;
+  }
+
+  function isRadioDisabled(radio) {
+    if (!radio) return false;
+    if (radio.disabled === true || radio.hasAttribute?.("disabled") || radio.getAttribute?.("aria-disabled") === "true") return true;
+    const inner = radio.shadowRoot?.querySelector?.('input[type="radio"]');
+    if (inner && inner.disabled === true) return true;
+    return false;
+  }
+
+  async function waitRuntimeSettingsDialog(ms = 5500) {
+    for (const end = Date.now() + ms; Date.now() < end; await sleep(180)) {
+      const dialogs = activeDialogs();
+      for (let i = dialogs.length - 1; i >= 0; i--) {
+        const d = dialogs[i];
+        const txt = textOf(d);
+        if (RUNTIME_DLG_RE.test(txt)) return d;
+        const radios = deepAll(RADIO_SEL, d);
+        if (radios.length >= 2 && /\b(T4|L4|A100|H100|G4|TPU)\b/i.test(txt)) return d;
+      }
+      // 某些 Colab 版本弹窗宿主可能未置 aria-hidden/open 标准属性，兜底扫描含足够 GPU 单选框的对话框容器
+      const alt = deepAll("md-dialog, mwc-dialog, colab-dialog, [role=dialog]").find((d) => {
+        if (d.closest?.("#cgg-root") || !isRenderedInDom(d, 180, 120)) return false;
+        const txt = textOf(d);
+        return RUNTIME_DLG_RE.test(txt) && deepAll(RADIO_SEL, d).length >= 2;
+      });
+      if (alt) return alt;
+    }
+    return null;
+  }
+
+  function findRadioForOption(opt, dlg, type) {
+    // 1) opt 自身即为单选控件
+    if (opt?.matches?.(RADIO_SEL)) return opt;
+
+    // 2) label[for="..."] 精确绑定（Material Web 常用 <md-radio id="x"> + <label for="x">L4 GPU</label>）
+    for (let p = opt, i = 0; p && p !== dlg && i < 4; i++, p = parentOf(p)) {
+      const forId = p.getAttribute?.("for") || p.htmlFor || "";
+      if (forId) {
+        const rootNode = p.getRootNode?.();
+        const byRoot = rootNode?.getElementById?.(forId);
+        if (byRoot && byRoot.matches?.(RADIO_SEL)) return byRoot;
+        const byDlg = deepAll(RADIO_SEL, dlg).find((r) => r.id === forId);
+        if (byDlg) return byDlg;
+      }
+    }
+
+    // 3) 紧邻兄弟节点（同层 <md-radio> 与 <span>/label 并排）
+    for (let p = opt, i = 0; p && p !== dlg && i < 3; i++, p = parentOf(p)) {
+      if (p.previousElementSibling?.matches?.(RADIO_SEL)) return p.previousElementSibling;
+      if (p.nextElementSibling?.matches?.(RADIO_SEL)) return p.nextElementSibling;
+    }
+
+    // 4) 向上爬升，但严格限定容器内「恰好只有 1 个 radio」，绝不误拿父级 radiogroup 里的第一个 T4/CPU
+    for (let p = opt, i = 0; p && p !== dlg && i < 5; i++, p = parentOf(p)) {
+      const radios = deepAll(RADIO_SEL, p);
+      if (radios.length === 1) return radios[0];
+      if (radios.length > 1) break;
+    }
+
+    // 5) 在弹窗全部 radio 中按 aria-label / value / 邻近文本精准反查
+    const allRadios = deepAll(RADIO_SEL, dlg);
+    const modelRe = TYPE_OPT_RE[type] || new RegExp(`\\b${type}\\b`, "i");
+    for (const r of allRadios) {
+      const attrs = [r.getAttribute?.("aria-label"), r.getAttribute?.("value"), r.value, r.id].filter(Boolean).join(" ");
+      if (attrs && (modelRe.test(attrs) || new RegExp(`\\b${type}\\b`, "i").test(attrs))) return r;
+    }
+    return null;
+  }
+
+  async function selectRadioReliably(opt, radio) {
+    if (!radio) return false;
+    try { radio.scrollIntoView?.({ block: "nearest", inline: "nearest" }); } catch {}
+    if (isRadioSelected(radio)) return true;
+
+    const attempts = [
+      () => {
+        if (opt && opt !== radio) fire(opt);
+        if (!isRadioSelected(radio)) {
+          radio.click?.();
+          fire(radio);
+        }
+      },
+      () => {
+        const inner = radio.shadowRoot?.querySelector?.('input[type="radio"]');
+        if (inner) {
+          inner.click?.();
+          fire(inner);
+        } else {
+          radio.click?.();
+        }
+      },
+      () => {
+        radio.focus?.();
+        radio.click?.();
+        radio.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
+        radio.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
+      },
+    ];
+
+    for (const step of attempts) {
+      try { step(); } catch {}
+      await sleep(200);
+      if (isRadioSelected(radio)) return true;
+    }
+    return isRadioSelected(radio);
+  }
+
   async function setRuntimeType(type, desiredShape = "hm") {
     // 仅当当前未连接且顶栏连接按钮已经精确匹配目标型号与内存规格时，才跳过打开弹窗
     if (connState() === "disconnected") {
       const btnVis = connBtnVisibleText();
-      const hasHighRam = /\b高\s*RAM\b|High-RAM/i.test(btnVis);
+      const hasHighRam = /\b高\s*RAM\b|High-RAM|高記憶體|ハイメモリ|고용량/i.test(btnVis);
       if (
         (type === "H100" && /\bH100\b/i.test(btnVis)) ||
         (type === "G4" && /\bG4\b/i.test(btnVis)) ||
         (type === "A100" && /\bA100\b/i.test(btnVis) && hasHighRam === (desiredShape === "hm")) ||
-        (type === "L4" && /\bL4\b/i.test(btnVis) && hasHighRam) ||
-        (type === "T4" && /\bT4\b/i.test(btnVis) && hasHighRam)
+        (type === "L4" && /\bL4\b/i.test(btnVis)) ||
+        (type === "T4" && /\bT4\b/i.test(btnVis))
       ) {
         return { status: "ok", skippedDialog: true };
       }
     }
 
     await yieldIfUserActive("切换运行时类型");
-    const r = await openRuntimeMenuItem(/^(更改运行时类型|Change runtime type)$/i);
+    const r = await openRuntimeMenuItem(CHANGE_RUNTIME_RE);
     if (r !== "ok") return { status: "error", msg: r };
 
-    const opt = await waitFind(TYPE_OPT_RE[type], 5500);
-    if (!opt) {
+    // P0 核心修复 (Issue #2)：先显式锁定「更改运行时类型」弹窗，所有元素查找严格限定在弹窗子树内，杜绝被笔记本 Markdown 正文中的 L4/T4/A100 劫持！
+    const dlg = await waitRuntimeSettingsDialog(5500);
+    if (!dlg) {
       pressEscape();
+      await sleep(300);
+      return { status: "error", msg: "未能打开「更改运行时类型」弹窗，请刷新页面重试" };
+    }
+
+    const opt = await waitFind(TYPE_OPT_RE[type], 3500, dlg, true);
+    const radio = findRadioForOption(opt, dlg, type);
+    if (!opt && !radio) {
+      dismissSafe(dlg);
       await sleep(300);
       return { status: "locked", msg: `当前账号未显示「${type}」选项` };
     }
 
-    const dlg = dialogOf(opt) || document;
-    let radio = null;
-    for (let p = opt, i = 0; p && i < 6; i++, p = parentOf(p)) {
-      const cand = p.matches?.("md-radio, mwc-radio, [role=radio], input[type=radio]")
-        ? p
-        : p.querySelector?.("md-radio, mwc-radio, [role=radio], input[type=radio]");
-      if (cand) {
-        radio = cand;
-        break;
-      }
+    if (!radio) {
+      dismissSafe(dlg);
+      await sleep(300);
+      return { status: "error", msg: `弹窗内找到「${type}」标签但未定位到对应单选框（可能 Colab 界面已改版）` };
     }
 
-    if (radio && (radio.disabled || radio.getAttribute("aria-disabled") === "true")) {
+    if (isRadioDisabled(radio)) {
       dismissSafe(dlg);
       await sleep(300);
       return { status: "locked", msg: `当前账号未解锁「${type}」权限` };
     }
 
-    fire(opt);
-    if (radio && !radio.checked && radio.getAttribute("aria-checked") !== "true") {
-      fire(radio);
+    const selectedOk = await selectRadioReliably(opt, radio);
+    if (!selectedOk) {
+      dismissSafe(dlg);
+      await sleep(300);
+      return { status: "error", msg: `弹窗内未能成功选中「${type}」单选框（防误保存旧卡已中止，请点「复制诊断」反馈）` };
     }
-    await sleep(220);
+    await sleep(200);
 
     // A100 按策略精确切换「高 RAM」，L4 / T4 若账号已解锁高内存开关也优先开启（H100 / G4 固定高内存为 disabled）
     if (type === "A100" || type === "L4" || type === "T4") {
       const sw =
-        deepAll("md-switch, [role=switch]", dlg).find((e) => !e.closest?.("#cgg-root")) ||
+        deepAll("md-switch, [role=switch]", dlg).find((e) => !e.closest?.("#cgg-root") && isRenderedInDom(e)) ||
         (() => {
-          const hrLabel = findIn(dlg, /^(高\s*RAM|High-RAM)$/i);
+          const hrLabel = findIn(dlg, /^(高\s*RAM|High-RAM|高記憶體|ハイメモリ|고용량\s*RAM)$/i, true);
           return hrLabel ? parentOf(hrLabel)?.querySelector?.("md-switch, [role=switch], input[type=checkbox]") : null;
         })();
       if (sw && !sw.disabled && sw.getAttribute?.("aria-disabled") !== "true") {
@@ -1226,15 +1501,16 @@ while True:
       }
     }
 
-    await sleep(250);
+    await sleep(220);
     const saveBtn =
       dlg.querySelector?.('md-filled-button[value="ok"], [dialogaction="ok"]') ||
-      findIn(dlg, /^(保存|Save)$/i);
+      findIn(dlg, /^(保存|儲存|Save|保存する|저장)$/i, true);
     if (!saveBtn) {
       dismissSafe(dlg);
       return { status: "error", msg: "弹窗中未找到「保存 / Save」按钮" };
     }
     const saveTarget = clickable(saveBtn);
+    try { saveTarget.scrollIntoView?.({ block: "nearest" }); } catch {}
     fire(saveTarget);
     await sleep(700);
 
@@ -1327,7 +1603,7 @@ while True:
     // 仅当 kernel API 不可用且 UI 明确显示为低配卡且无任何高配信号时，才允许回退菜单删除（残血 A100 严禁盲走菜单回退）
     const recheckGpu = assignedGpu(false);
     if (!allowLowVramA100 && direct.error === "no_kernel_api" && canAutoRelease(recheckGpu) && !detectAnyProtectedSignal()) {
-      const r = await openRuntimeMenuItem(/^(断开连接并删除运行时|Disconnect and delete runtime)$/i);
+      const r = await openRuntimeMenuItem(DISCONNECT_DELETE_RE);
       if (r !== "ok") return { ok: false, blocked: false, reason: r };
       const yes = await waitFind(/^(是|确定|Yes|OK)$/i, 4000);
       if (yes) fire(clickable(yes));
@@ -1394,6 +1670,9 @@ while True:
     setTitle("⏸暂停");
     addLog(`⏸ 已暂停：${reason}`);
     notify("GPU 抢卡已暂停", reason, sticky, 440);
+    if (/人机验证|captcha|计算单元|配额|quota|占卡|活跃高配卡/i.test(reason)) {
+      sendWebhookAlert("alert", "⚠️ Colab 抢卡已暂停（需关注）", reason).catch(() => {});
+    }
   }
 
   function stopAll(reason = "已手动停止", clearAutoStop = false) {
@@ -1563,15 +1842,13 @@ while True:
         setTabProtection(false);
         setTitle("🛑定时已关卡");
         addLog(`✅ [定时关卡] 已安全断开并销毁实例 (${res.releasedManagedId || "当前会话"})，计费已清零！`);
-        notify(
-          "🛑 已按定时计划自动关卡停费",
-          `到达预设关卡时间 (${new Date(targetAt || Date.now()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })})，GPU 实例已安全释放，不再消耗计算单元。`,
-          true,
-          [523, 392]
-        );
+        const stopMsg = `到达预设关卡时间 (${new Date(targetAt || Date.now()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })})，GPU 实例已安全释放，不再消耗计算单元。`;
+        notify("🛑 已按定时计划自动关卡停费", stopMsg, true, [523, 392]);
+        sendWebhookAlert("stopped", "🛑 Colab 已定时自动关卡停费", stopMsg).catch(() => {});
       } else {
         addLog(`⚠️ [定时关卡] 自动释放返回异常 (${res?.error || "未知"})，请手动检查「断开连接并删除运行时」`);
         notify("⚠️ 定时关卡需手动确认", "自动释放接口未返回成功，请检查 Colab 页面会话状态。", true, 440);
+        sendWebhookAlert("alert", "⚠️ Colab 定时关卡需手动确认", `自动释放返回异常: ${res?.error || "未知"}`).catch(() => {});
       }
     } finally {
       shuttingDownBusy = false;
@@ -1633,6 +1910,9 @@ while True:
     S.consecEmptyRounds = 0;
     S.consecRateLimit = 0;
     S.lastErrorKind = "none";
+    S.cardMissStreak = {};
+    S.wsDetached = false;
+    S.wsDetachedLogged = false;
     S.idleSince = 0;
     S.grabbedGpu = gpu;
     S.grabbedManagedId = "";
@@ -1667,6 +1947,17 @@ while True:
       [587, 784, 1047],
       true
     );
+    const uiInfo = inspectBridge()?.net?.userInfo;
+    const stopHint = S.autoStopAt > Date.now()
+      ? `｜自动关卡: ${new Date(S.autoStopAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
+      : "";
+    const cuHint = uiInfo?.cu != null ? `｜余 ${uiInfo.cu.toFixed(1)} CU` : "";
+    sendWebhookAlert(
+      "grabbed",
+      `🎉 已抢到 Colab ${gpu}！`,
+      `第 ${S.attempt} 次尝试命中 ${gpu}${cuHint}${stopHint}。${autoNote}`,
+      { gpu }
+    ).catch(() => {});
     sendExtMsg({ type: "grabbed", gpu, focusWindow: focusWin });
     if (focusWin && !IS_EXT) {
       try { window.focus(); } catch {}
@@ -1760,11 +2051,47 @@ while True:
     return "cleared";
   }
 
-  // 构建本轮尝试队列（例如 A100 选择双试时自动拆为「标准RAM → 高RAM」）
-  function buildRoundTasks() {
+  // 构建本轮尝试队列（支持 A100 双内存池 + v3.2.0 动态热池聚焦：多卡连抢时连空 12+ 轮的冷卡降频为每 3 轮探 1 次）
+  const HOT_POOL_COLD_STREAK = 12;
+  const HOT_POOL_PROBE_EVERY = 3;
+
+  function bumpCardMiss(type) {
+    if (!type) return;
+    if (!S.cardMissStreak || typeof S.cardMissStreak !== "object") S.cardMissStreak = {};
+    S.cardMissStreak[type] = (Number(S.cardMissStreak[type]) || 0) + 1;
+    saveSession();
+  }
+
+  function buildRoundTasks(roundNum = S.round || 1) {
+    const unlocked = prefs.rotation.filter((t) => !S.lockedTypes.includes(t));
+    const streaks = S.cardMissStreak || {};
+    let activeTypes = unlocked;
+    const cooledTypes = [];
+
+    if (prefs.hotPoolFocus && unlocked.length >= 2) {
+      const kept = [];
+      for (const t of unlocked) {
+        const st = Number(streaks[t]) || 0;
+        const isCold = st >= HOT_POOL_COLD_STREAK;
+        if (isCold && roundNum % HOT_POOL_PROBE_EVERY !== 0) {
+          cooledTypes.push({ type: t, streak: st });
+        } else {
+          kept.push(t);
+        }
+      }
+      // 兜底：若所有已选卡型同时变冷，则按空窗最轻的优先保留至少 1 种，防止出现空轮次
+      if (kept.length > 0) {
+        activeTypes = kept;
+      }
+    }
+
+    if (cooledTypes.length > 0 && activeTypes.length < unlocked.length) {
+      const desc = cooledTypes.map((c) => `${c.type}(连空${c.streak}次)`).join("、");
+      addLog(`🔥 [动态热池] ${desc} 暂降频(每${HOT_POOL_PROBE_EVERY}轮探1次)，本轮集中火力抢 ${activeTypes.join(" → ")}`);
+    }
+
     const tasks = [];
-    for (const type of prefs.rotation) {
-      if (S.lockedTypes.includes(type)) continue;
+    for (const type of activeTypes) {
       if (type === "A100") {
         const mode = prefs.a100Shape || "both";
         if (mode === "s") {
@@ -1951,6 +2278,7 @@ while True:
         const pr = await handlePopup(b);
         if (pr === "paused") return "paused";
         if (pr === "unavailable") {
+          bumpCardMiss(type);
           addLog(`${label} 当前无可用库存`);
           await abortColabLoopToCooldown();
           return "next_card";
@@ -2010,6 +2338,7 @@ while True:
         const codeText = fail.code != null ? `AssignFailure [${fail.code}]` : `HTTP ${fail.status}`;
         await abortColabLoopToCooldown();
         recordAttemptOutcome(type, false);
+        bumpCardMiss(type);
 
         if (fail.isRateLimit || fail.status === 429) {
           S.consecRateLimit = (S.consecRateLimit || 0) + 1;
@@ -2103,6 +2432,7 @@ while True:
     const orphanRes = await reconcileOrphanSessions("超时孤儿卡对账");
     if (orphanRes === "grabbed" || orphanRes === "paused") return orphanRes;
     recordAttemptOutcome(type, false);
+    bumpCardMiss(type);
     if (!sawConnecting && !(await backendReachable())) {
       S.attempt--;
       saveSession();
@@ -2117,8 +2447,9 @@ while True:
   async function runGrabRound() {
     if (!S.running) return;
 
-    if (!(await waitReady(30000))) {
-      return pauseGrab("Colab 页面 30 秒内未就绪（未找到菜单或连接按钮），请刷新页面重试");
+    const readyRes = await waitReady(30000);
+    if (!readyRes.ready) {
+      return pauseGrab(readyRes.reason || "Colab 页面 30 秒内未就绪，请刷新页面重试");
     }
 
     // 清理页面上遗留的无害通知弹窗
@@ -2193,7 +2524,8 @@ while True:
       }
     }
 
-    const tasks = buildRoundTasks();
+    const nextRoundNum = (S.round || 0) + 1;
+    const tasks = buildRoundTasks(nextRoundNum);
     if (!tasks.length) {
       return pauseGrab(`所选目标卡型（${prefs.rotation.join("/")}）在当前账号均未解锁，请检查订阅权限`);
     }
@@ -2204,7 +2536,7 @@ while True:
       if (preOrphan === "grabbed" || preOrphan === "paused") return;
     }
 
-    S.round = (S.round || 0) + 1;
+    S.round = nextRoundNum;
     saveSession();
 
     let abortedByRateLimit = false;
@@ -2280,11 +2612,18 @@ while True:
     }
   }
 
-  // 防闲置看护 + 24 小时到期自动续抢下一张
+  // 防闲置看护 + 后台 WS 假断连智能识别 + 24 小时到期自动续抢下一张
   const AUTO_REGRAB_24H_THRESHOLD_MS = 23 * 3600 * 1000; // 满 23h+ 断开或明确弹出最大时长提示时判定为 24h 到期回收
   let lastWatchCheck = 0;
-  function watchTick() {
-    if (!S.watching) return;
+  let watchProbeBusy = false;
+  async function watchTick() {
+    const stNow = connState();
+    if (stNow === "connected" && S.wsDetached) {
+      S.wsDetached = false;
+      S.wsDetachedLogged = false;
+      saveSession();
+    }
+    if (!S.watching || watchProbeBusy) return;
     const now = Date.now();
     if (now - lastWatchCheck < 15000) return;
     lastWatchCheck = now;
@@ -2297,8 +2636,43 @@ while True:
     const isDisconnected = st === "disconnected" || (b && (b.kind === "idle_disconnect" || b.kind === "max_lifetime"));
 
     if (isDisconnected) {
+      // P0-3：判断是「网页后台 WS 假断连（后端 GPU 仍在运行计费）」还是「真回收停机」
+      const isExplicitTerminated = Boolean(b && (b.kind === "idle_disconnect" || b.kind === "max_lifetime"));
+      if (!isExplicitTerminated) {
+        watchProbeBusy = true;
+        let backendStillAlive = false;
+        try {
+          const br = inspectBridge();
+          const ui = br?.net?.userInfo;
+          const sessRes = await bridgeAction("listSessions", {}, 3500);
+          if (sessRes?.ok && Array.isArray(sessRes.sessions)) {
+            if (S.grabbedManagedId) {
+              backendStillAlive = sessRes.sessions.some((s) => s.managedId === S.grabbedManagedId);
+            } else {
+              backendStillAlive = sessRes.sessions.some((s) => s.isCurrent || isProtectedHighTier(s.model || s.managedId));
+            }
+          } else if (ui && ui.at && now - ui.at < 120000 && ui.activeCount > 0 && ui.burnRate >= 1) {
+            backendStillAlive = true;
+          }
+        } finally {
+          watchProbeBusy = false;
+        }
+        if (backendStillAlive) {
+          S.wsDetached = true;
+          if (!S.wsDetachedLogged) {
+            S.wsDetachedLogged = true;
+            addLog(`🟡 检测到浏览器标签页 WebSocket 假断连，但后端 ${S.grabbedGpu || "GPU"} 仍在正常运行计费！点击右上角「重新连接」即可无损恢复显示`);
+          }
+          saveSession();
+          setTitle(`🟡假断连(${S.grabbedGpu || "GPU"})`);
+          return;
+        }
+      }
+
       const prevGpu = S.grabbedGpu || "GPU";
       const is24hExpiry = Boolean((b && b.kind === "max_lifetime") || onlineMs >= AUTO_REGRAB_24H_THRESHOLD_MS);
+      S.wsDetached = false;
+      S.wsDetachedLogged = false;
       if (prefs.autoRegrab24h && is24hExpiry) {
         if (b?.el) dismissSafe(b.el);
         const hrs = (onlineMs / 3600000).toFixed(1);
@@ -2310,17 +2684,15 @@ while True:
         S.preChecked = false;
         S.round = 0;
         S.attempt = 0;
+        S.cardMissStreak = {};
         S.nextAt = Date.now() + 2500;
         saveSession();
         setTabProtection(true);
         setTitle("♻️24h续抢");
         addLog(`♻️ ${prevGpu} 已满 24 小时到期回收（累计在线 ${hrs} 小时），自动为您续抢下一张卡！`);
-        notify(
-          `♻️ ${prevGpu} 24h 到期，正在自动续抢`,
-          `前一张卡已运行约 ${hrs} 小时到期回收，已自动开启下一轮抢卡，抢到后将再次弹窗置顶提醒您。`,
-          false,
-          [660, 880]
-        );
+        const msg24 = `前一张卡已运行约 ${hrs} 小时到期回收，已自动开启下一轮抢卡，抢到后将再次提醒您。`;
+        notify(`♻️ ${prevGpu} 24h 到期，正在自动续抢`, msg24, false, [660, 880]);
+        sendWebhookAlert("watch", `♻️ ${prevGpu} 24h 到期自动续抢`, msg24).catch(() => {});
         return;
       }
 
@@ -2331,9 +2703,11 @@ while True:
       if (b && b.kind === "idle_disconnect") {
         addLog(`⚠️ ${prevGpu} 因闲置已断开！（在线约 ${mins} 分钟，未满 24h 不自动续抢）`);
         notify("⚠️ Colab 运行时因闲置断开", `此前抢到的 ${prevGpu} 已因闲置回收（未满 24h 未触发自动续抢）。`, true, 440);
+        sendWebhookAlert("watch", `⚠️ Colab ${prevGpu} 因闲置已断开`, `共在线约 ${mins} 分钟，已停止计费。`).catch(() => {});
       } else {
         addLog(`⚠️ ${prevGpu} 已断开连接（共在线约 ${mins} 分钟，已停止计费）`);
         notify("⚠️ Colab 已断开连接", `${prevGpu} 当前已断开并停止计费。`, false, 440);
+        sendWebhookAlert("watch", `⚠️ Colab ${prevGpu} 已断开连接`, `共在线约 ${mins} 分钟，已停止计费。`).catch(() => {});
       }
       return;
     }
@@ -2359,10 +2733,35 @@ while True:
   }
 
   async function waitReady(ms) {
-    for (const end = Date.now() + ms; Date.now() < end; await sleep(800)) {
-      if (document.querySelector("colab-connect-button") && find(/^(代码执行程序|Runtime|运行时)$/)) return true;
+    let triedExpand = false;
+    const isNotebookPath = /\/(?:drive|github|gist|notebook|v2)\//i.test(location.pathname) || location.hash.includes("fileId");
+    for (const end = Date.now() + ms; Date.now() < end; await sleep(700)) {
+      const hasConn = Boolean(document.querySelector("colab-connect-button"));
+      if (hasConn) {
+        if (findRuntimeMenuButton() || findConnectDropdownButton()) {
+          return { ready: true };
+        }
+        if (!triedExpand) {
+          triedExpand = true;
+          if (await tryExpandCollapsedHeader()) {
+            return { ready: true };
+          }
+        }
+      }
     }
-    return false;
+    const hasConn = Boolean(document.querySelector("colab-connect-button"));
+    const hasMenu = Boolean(findRuntimeMenuButton());
+    const hasDrop = Boolean(findConnectDropdownButton());
+    if (!hasConn && !isNotebookPath) {
+      return { ready: false, reason: "当前似乎在 Colab 首页或非笔记本页面，请先打开具体的 .ipynb 笔记本再点击开始抢卡" };
+    }
+    if (!hasConn) {
+      return { ready: false, reason: "Colab 页面 30 秒内未找到右上角连接按钮（请等待页面加载完成或刷新重试）" };
+    }
+    return {
+      ready: false,
+      reason: `Colab 页面 30 秒内未就绪（顶部菜单=${hasMenu ? "有" : "缺失"}，连接下拉=${hasDrop ? "有" : "缺失"}；如折叠了顶栏请点右上角展开后重试）`,
+    };
   }
 
   async function manualAccountCheck() {
@@ -2392,7 +2791,8 @@ while True:
   }
 
   function selfCheck() {
-    const menu = Boolean(find(/^(代码执行程序|Runtime|运行时)$/));
+    const menu = Boolean(findRuntimeMenuButton());
+    const drop = Boolean(findConnectDropdownButton());
     const btn = Boolean(document.querySelector("colab-connect-button"));
     const st = connState();
     const gpu = assignedGpu(true);
@@ -2417,18 +2817,87 @@ while True:
     const h24Rate = hist.h24.total ? `${Math.round((hist.h24.hits / hist.h24.total) * 100)}% (${hist.h24.hits}/${hist.h24.total})` : "暂无";
     const d7Rate = hist.d7.total ? `${Math.round((hist.d7.hits / hist.d7.total) * 100)}% (${hist.d7.hits}/${hist.d7.total})` : "暂无";
     const lines = [
-      `${menu ? "✅" : "❌"} 顶部「代码执行程序 / Runtime」菜单`,
-      `${btn ? "✅" : "❌"} 右上角连接按钮（状态：${st}）`,
+      `${menu ? "✅" : drop ? "🟡" : "❌"} 顶部菜单/连接下拉（菜单=${menu ? "正常" : "隐藏/未见"} ｜ 连接下拉=${drop ? "可用" : "未见"}）`,
+      `${btn ? "✅" : "❌"} 右上角连接按钮（状态：${st}${S.wsDetached ? " · 后端卡在线假断连" : ""}）`,
       `${st !== "connected" || gpu ? "✅" : "❌"} 当前连接型号：${gpu || (st === "connected" ? "未识别" : "未连接")}${br?.net?.lastResources?.maxVramGiB ? ` (${br.net.lastResources.maxVramGiB}GB)` : ""}`,
-      `${br ? "✅" : "⚠️"} MAIN 五层硬锁守卫：已就绪（拦降级 ${br?.net?.blockedCount || 0} 次 ｜ 拦误删 ${delBlk} 次 ｜ A100仅80G=${prefs.a100Min80GB ? "开" : "关"}）`,
-      `🚀 Gen3.1 一键执行=${autoRunNames[prefs.autoRunMode || "none"]} ｜ ⏰ ${schedInfo} ｜ 🛑 ${stopInfo}`,
+      `${br ? "✅" : "⚠️"} MAIN 五层硬锁守卫：已就绪（拦降级 ${br?.net?.blockedCount || 0} 次 ｜ 拦误删 ${delBlk} 次 ｜ A100仅80G=${prefs.a100Min80GB ? "开" : "关"} ｜ 热池聚焦=${prefs.hotPoolFocus ? "开" : "关"}）`,
+      `🚀 Gen3.2 一键执行=${autoRunNames[prefs.autoRunMode || "none"]} ｜ ⏰ ${schedInfo} ｜ 🛑 ${stopInfo}`,
       `📊 本地命中统计：24h ${h24Rate} ｜ 7d ${d7Rate}`,
-      `🔗 本地网关隧道热同步：${prefs.tunnelSyncEnabled ? `已开启 → ${prefs.tunnelSyncEndpoint}${S.lastSyncedTunnelUrl ? " (最新: " + S.lastSyncedTunnelUrl + ")" : ""}` : "关闭（默认）"}`,
+      `🔔 手机 Webhook 推送：${prefs.webhookEnabled ? `已开启 (${prefs.webhookType || "auto"})` : "关闭（默认）"} ｜ 🔗 隧道同步：${prefs.tunnelSyncEnabled ? "已开启" : "关闭"}`,
       `⚡ 防节流引擎：计时=${timerMode === "worker" ? "Worker独立线程" : "标准"} ｜ 防休眠=${wakeSentinel ? "已锁定" : "激活后锁定"}`,
-      `🔔 抢到强提醒=${prefs.focusOnGrab ? "弹窗置顶+响铃" : "标准通知"} ｜ 24h续抢=${prefs.autoRegrab24h ? "已开启" : "关闭"}`,
       `${b ? "⚠️" : "✅"} 弹窗检测：${b ? b.kind + " - " + b.text.slice(0, 40) : "无异常弹窗"}`,
     ];
-    addLog(`🔍 自检结果 (Gen 3.1 · v${CURRENT_VER})：\n` + lines.join("\n"));
+    addLog(`🔍 自检结果 (Gen 3.2 · v${CURRENT_VER})：\n` + lines.join("\n"));
+  }
+
+  function sanitizeDiagText(str) {
+    return String(str || "")
+      .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "[EMAIL]")
+      .replace(/https?:\/\/[^\s]+/gi, (u) => {
+        if (/trycloudflare\.com/i.test(u)) return "https://[TUNNEL].trycloudflare.com";
+        return "[URL_REDACTED]";
+      })
+      .replace(/\/drive\/[A-Za-z0-9_-]{10,}/g, "/drive/[FILE_ID]");
+  }
+
+  function buildSanitizedDiagnostics() {
+    const br = inspectBridge();
+    const ui = br?.net?.userInfo;
+    const hist = summarizeHitHistory();
+    const safePath = location.pathname.replace(/(\/drive\/)[^/?#]+/i, "$1[REDACTED]").replace(/(\/github\/)[^?#]+/i, "$1[REDACTED]");
+    const dlgs = activeDialogs().map((d) => sanitizeDiagText(textOf(d).slice(0, 60)));
+    const report = {
+      version: `v${CURRENT_VER} (Gen 3.2)`,
+      timestamp: new Date().toISOString(),
+      page: {
+        path: safePath,
+        lang: document.documentElement.lang || navigator.language || "",
+        viewport: `${innerWidth}x${innerHeight}@${window.devicePixelRatio || 1}`,
+      },
+      dom: {
+        hasConnectBtn: Boolean(document.querySelector("colab-connect-button")),
+        connectBtnText: sanitizeDiagText(connBtnVisibleText().slice(0, 60)),
+        hasRuntimeMenu: Boolean(findRuntimeMenuButton()),
+        hasConnectDropdown: Boolean(findConnectDropdownButton()),
+        connState: connState(),
+        wsDetached: Boolean(S.wsDetached),
+        activeDialogs: dlgs,
+      },
+      bridge: {
+        connected: Boolean(br),
+        connectState: br?.connectState || "",
+        kernelState: br?.kernelState || "",
+        notebookMeta: br?.notebookMeta || null,
+        unlockedGpus: ui?.unlockedGpus || [],
+        activeCount: ui?.activeCount ?? null,
+        burnRate: ui?.burnRate ?? null,
+        blockedCount: br?.net?.blockedCount || 0,
+        deleteBlockedCount: br?.net?.deleteBlockedCount || 0,
+        lastAssignFail: br?.net?.lastAssignFail
+          ? { status: br.net.lastAssignFail.status, code: br.net.lastAssignFail.code, isRateLimit: br.net.lastAssignFail.isRateLimit }
+          : null,
+      },
+      prefsSafe: {
+        rotation: prefs.rotation,
+        a100Shape: prefs.a100Shape,
+        a100Min80GB: prefs.a100Min80GB,
+        hotPoolFocus: prefs.hotPoolFocus,
+        intervalMin: prefs.intervalMin,
+        autoRunMode: prefs.autoRunMode,
+        autoStopEnabled: prefs.autoStopEnabled,
+        autoStopMode: prefs.autoStopMode,
+        tunnelSyncEnabled: prefs.tunnelSyncEnabled,
+        webhookEnabled: prefs.webhookEnabled,
+        webhookType: prefs.webhookType,
+      },
+      stats: {
+        h24: hist.h24,
+        d7: hist.d7,
+        cardMissStreak: S.cardMissStreak || {},
+      },
+      recentLogs: (S.log || []).slice(0, 15).map(sanitizeDiagText),
+    };
+    return "```json\n" + JSON.stringify(report, null, 2) + "\n```";
   }
 
   function compareSemver(a, b) {
@@ -2499,6 +2968,9 @@ while True:
     S.consecEmptyRounds = 0;
     S.consecRateLimit = 0;
     S.lastErrorKind = "none";
+    S.cardMissStreak = {};
+    S.wsDetached = false;
+    S.wsDetachedLogged = false;
     S.idleSince = 0;
     S.nextAt = 0;
     S.weConnected = false;
@@ -2510,7 +2982,7 @@ while True:
     const prefix = opts.express ? "⚡ [一键极速启动]" : opts.fromSchedule ? "⏰ [定时到点开抢]" : "🚀 启动";
     const autoMap = { none: "仅连接", all: "抢到自动全部运行", first: "抢到运行首格", keepalive: "抢到自动保活" };
     addLog(
-      `${prefix} Gen3.1 v${CURRENT_VER}：${rotation.join(" → ")}（A100:${prefs.a100Shape}${prefs.a100Min80GB ? "/仅80G" : ""}，间隔 ${prefs.intervalMin}m，${
+      `${prefix} Gen3.2 v${CURRENT_VER}：${rotation.join(" → ")}（A100:${prefs.a100Shape}${prefs.a100Min80GB ? "/仅80G" : ""}${prefs.hotPoolFocus && rotation.length >= 2 ? "/热池聚焦" : ""}，间隔 ${prefs.intervalMin}m，${
         autoMap[prefs.autoRunMode || "none"]
       }${prefs.autoStopEnabled ? "，含定时/空闲关卡" : ""}）`
     );
@@ -2611,6 +3083,11 @@ while True:
             false,
             true
           );
+          sendWebhookAlert(
+            "stop_warn",
+            "⚠️ Colab 60 秒后将自动关卡停费",
+            `${prefs.autoStopMode === "idle" ? "全部代码格已空闲达到设定分钟数" : "定时关卡时间即将到达"}，如需保留请立即在浏览器取消。`
+          ).catch(() => {});
         }
       } else if (warnBox) {
         warnBox.style.display = "none";
@@ -2714,7 +3191,7 @@ while True:
 
   tickHandler = async () => {
     render();
-    watchTick();
+    await watchTick();
     await schedulerTick();
     await tunnelSyncTick();
     await cooldownTick();
@@ -2731,11 +3208,11 @@ while True:
     window.__cggTimerId = setInterval(tickHandler, 1000);
   }
 
-  // ---------------- 第三代 (Gen 3.1 · v3.1.1) 可缩小悬浮球 + 自适应视口工作站 UI ----------------
+  // ---------------- 第三代 (Gen 3.2 · v3.2.0) 可缩小悬浮球 + 自适应视口工作站 UI ----------------
   const root = document.createElement("div");
   root.id = "cgg-root";
   root.dataset.ver = CURRENT_VER;
-  root.dataset.gen = "3.1";
+  root.dataset.gen = "3.2";
   root.style.cssText =
     "position:fixed;left:16px;bottom:16px;z-index:2147483647;width:342px;max-height:calc(100vh - 24px);" +
     "display:flex;flex-direction:column;background:#ffffff;color:#1e293b;" +
@@ -2796,9 +3273,13 @@ while True:
             <option value="hm">仅高 RAM (~13.1 CU/h)</option>
           </select>
         </div>
-        <label style="display:flex;align-items:center;gap:5px;margin-bottom:5px;font-size:11px;color:#334155;cursor:pointer;" title="开启后若抽到 40GB A100 将走受控令牌自动释放并重抢 80GB 满血卡（读不到显存时按 Fail-Closed 保留防误删）">
+        <label style="display:flex;align-items:center;gap:5px;margin-bottom:4px;font-size:11px;color:#334155;cursor:pointer;" title="开启后若抽到 40GB A100 将走受控令牌自动释放并重抢 80GB 满血卡（读不到显存时按 Fail-Closed 保留防误删）">
           <input id="cgg-a100-80g" type="checkbox">
           <span>🎯 A100 显存下限：仅收 80GB（自动退回 40GB 残血卡）</span>
+        </label>
+        <label style="display:flex;align-items:center;gap:5px;margin-bottom:5px;font-size:11px;color:#334155;cursor:pointer;" title="多卡连抢时，若某卡连续空窗 12 轮无货，自动降频为每 3 轮顺带探 1 次，把主力频次留给热池卡">
+          <input id="cgg-hotpool" type="checkbox">
+          <span>🔥 动态热池聚焦（死卡连空 12 轮自动降频为每 3 轮探 1 次）</span>
         </label>
         <div style="display:flex;gap:8px;font-size:11.5px;">
           <label style="flex:1;display:flex;justify-content:space-between;align-items:center;color:#475569;">
@@ -2876,6 +3357,59 @@ while True:
         </label>
       </div>
 
+      <!-- 可选进阶模块：手机 Webhook 推送 (默认折叠关闭) -->
+      <details id="cgg-webhook-details" style="margin-bottom:6px;padding:5px 8px;background:#fff7ed;border:1px solid #fed7aa;border-radius:8px;font-size:11px;">
+        <summary style="cursor:pointer;font-weight:600;color:#9a3412;display:flex;justify-content:space-between;align-items:center;list-style:none;">
+          <span>🔔 手机 Webhook 推送 (可选)</span>
+          <span id="cgg-wh-badge" style="font-size:10px;padding:1px 6px;border-radius:999px;background:#ffedd5;color:#c2410c;">默认关闭</span>
+        </summary>
+        <div style="margin-top:6px;display:flex;flex-direction:column;gap:5px;">
+          <label style="display:flex;align-items:center;gap:5px;cursor:pointer;color:#7c2d12;font-weight:600;">
+            <input id="cgg-wh-en" type="checkbox">
+            <span>抢到卡 / 验证码 / 停卡预警 / 断连 实时推手机</span>
+          </label>
+          <div style="display:flex;gap:5px;align-items:center;">
+            <select id="cgg-wh-type" style="flex:1;padding:2.5px 5px;border:1px solid #fdba74;border-radius:5px;background:#fff;font-size:11px;">
+              <option value="auto">自动识别渠道 (推荐)</option>
+              <option value="bark">Bark (iOS)</option>
+              <option value="telegram">Telegram Bot</option>
+              <option value="feishu">飞书 / Lark 机器人</option>
+              <option value="dingtalk">钉钉机器人</option>
+              <option value="wecom">企业微信机器人</option>
+              <option value="serverchan">Server酱</option>
+              <option value="discord">Discord Webhook</option>
+              <option value="ntfy">ntfy</option>
+              <option value="custom">自定义 JSON Webhook</option>
+            </select>
+            <button id="cgg-wh-test" type="button" style="padding:2.5px 8px;border:1px solid #f97316;border-radius:5px;background:#fff;color:#c2410c;font-size:11px;font-weight:600;cursor:pointer;white-space:nowrap;">📨 测试推送</button>
+          </div>
+          <div style="display:flex;gap:4px;align-items:center;">
+            <input id="cgg-wh-url" type="password" placeholder="粘贴 Bark / 飞书 / 钉钉 / TG 等 https:// Webhook" style="flex:1;min-width:0;padding:3px 6px;border:1px solid #fdba74;border-radius:5px;background:#fff;font-size:11px;font-family:Consolas,monospace;">
+            <button id="cgg-wh-eye" type="button" title="显示 / 隐藏地址" style="padding:2.5px 6px;border:1px solid #fdba74;border-radius:5px;background:#fff;color:#9a3412;font-size:11px;cursor:pointer;">👁</button>
+          </div>
+          <div id="cgg-wh-info" style="font-size:10.5px;color:#9a3412;word-break:break-all;">纯直连你自己的 Webhook，零第三方中转，关闭时零请求。</div>
+        </div>
+      </details>
+
+      <!-- 可选进阶模块：本地 7 天放货时段热力统计 (纯本地，零联网) -->
+      <details id="cgg-heat-details" style="margin-bottom:6px;padding:5px 8px;background:#f0f9ff;border:1px solid #bae6fd;border-radius:8px;font-size:11px;">
+        <summary style="cursor:pointer;font-weight:600;color:#075985;display:flex;justify-content:space-between;align-items:center;list-style:none;">
+          <span>📊 7 天放货时段热力统计 (本地)</span>
+          <span id="cgg-heat-badge" style="font-size:10px;padding:1px 6px;border-radius:999px;background:#e0f2fe;color:#0369a1;">展开查看</span>
+        </summary>
+        <div style="margin-top:6px;">
+          <div id="cgg-heat-gpu" style="font-size:10.5px;color:#0c4a6e;margin-bottom:4px;line-height:1.45;"></div>
+          <div id="cgg-heat-bars" style="display:flex;align-items:flex-end;gap:2px;height:30px;padding:3px 2px;background:#ffffff;border:1px solid #e0f2fe;border-radius:5px;margin-bottom:4px;"></div>
+          <div style="display:flex;justify-content:space-between;font-size:9.5px;color:#64748b;margin-bottom:4px;">
+            <span>00h</span><span>06h</span><span>12h</span><span>18h</span><span>23h</span>
+          </div>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+            <span id="cgg-heat-top" style="font-size:10.5px;color:#0369a1;"></span>
+            <button id="cgg-heat-clear" type="button" style="padding:1.5px 6px;border:1px solid #93c5fd;border-radius:4px;background:#fff;color:#0369a1;font-size:10px;cursor:pointer;white-space:nowrap;">清空统计</button>
+          </div>
+        </div>
+      </details>
+
       <!-- 可选进阶模块：本地网关隧道热同步 (默认折叠关闭) -->
       <details id="cgg-sync-details" style="margin-bottom:7px;padding:5px 8px;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:8px;font-size:11px;">
         <summary style="cursor:pointer;font-weight:600;color:#166534;display:flex;justify-content:space-between;align-items:center;list-style:none;">
@@ -2897,11 +3431,12 @@ while True:
       </details>
 
       <!-- 工具快捷栏 -->
-      <div style="display:flex;gap:4px;margin-bottom:7px;">
-        <button id="cgg-acct" title="检查本账号是否已占有 GPU" style="flex:1.5;padding:4.5px 0;border:1px dashed #94a3b8;border-radius:6px;background:#fff;color:#1d4ed8;font-size:11px;cursor:pointer;">🔎 查号内卡</button>
-        <button id="cgg-copy" title="复制前台防闲置心跳 Python 代码" style="flex:1.5;padding:4.5px 0;border:1px dashed #94a3b8;border-radius:6px;background:#fff;color:#0284c7;font-size:11px;cursor:pointer;">📋 保活代码</button>
-        <button id="cgg-check" title="运行第三代全项环境自检" style="flex:1.1;padding:4.5px 0;border:1px dashed #94a3b8;border-radius:6px;background:#fff;color:#475569;font-size:11px;cursor:pointer;">🔍 自检</button>
-        <button id="cgg-update" title="手动查询 GitHub 最新 Release（平时零联网）" style="flex:1.5;padding:4.5px 0;border:1px dashed #22c55e;border-radius:6px;background:#fff;color:#15803d;font-size:11px;cursor:pointer;">🔄 检查更新</button>
+      <div style="display:flex;gap:3px;margin-bottom:7px;">
+        <button id="cgg-acct" title="检查本账号是否已占有 GPU" style="flex:1.25;padding:4.5px 0;border:1px dashed #94a3b8;border-radius:6px;background:#fff;color:#1d4ed8;font-size:10.5px;cursor:pointer;">🔎 查卡</button>
+        <button id="cgg-copy" title="复制前台防闲置心跳 Python 代码" style="flex:1.25;padding:4.5px 0;border:1px dashed #94a3b8;border-radius:6px;background:#fff;color:#0284c7;font-size:10.5px;cursor:pointer;">📋 保活</button>
+        <button id="cgg-check" title="运行第三代全项环境自检" style="flex:1.1;padding:4.5px 0;border:1px dashed #94a3b8;border-radius:6px;background:#fff;color:#475569;font-size:10.5px;cursor:pointer;">🔍 自检</button>
+        <button id="cgg-diag" title="一键复制脱敏诊断快照（自动剔除邮箱/文件ID/密钥，方便反馈排障）" style="flex:1.25;padding:4.5px 0;border:1px dashed #818cf8;border-radius:6px;background:#fff;color:#4f46e5;font-size:10.5px;cursor:pointer;">🩺 诊断</button>
+        <button id="cgg-update" title="手动查询 GitHub 最新 Release（平时零联网）" style="flex:1.3;padding:4.5px 0;border:1px dashed #22c55e;border-radius:6px;background:#fff;color:#15803d;font-size:10.5px;cursor:pointer;">🔄 更新</button>
       </div>
 
       <!-- 实时遥测状态与日志区 -->
@@ -2910,7 +3445,7 @@ while True:
       <div id="cgg-cu" style="margin-top:4px;font-size:11px;color:#0369a1;font-weight:500;display:none;"></div>
       <div id="cgg-stats" style="margin-top:3px;font-size:11px;color:#64748b;"></div>
       <div id="cgg-log" style="margin-top:6px;max-height:115px;overflow:auto;padding:4px 6px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;font:10.5px/1.42 Consolas,monospace;color:#475569;white-space:pre-wrap;user-select:text;"></div>
-      <div style="margin-top:5px;font-size:10.5px;color:#94a3b8;text-align:center;">⚡ Gen 3.1 · A100 80G校验 · 智能退避 · 空闲停卡 · 五层防误删硬锁</div>
+      <div style="margin-top:5px;font-size:10.5px;color:#94a3b8;text-align:center;">⚡ Gen 3.2 · 弹窗隔离校验 · 动态热池 · 手机推送 · 五层防误删硬锁</div>
     </div>
   `;
   document.body.appendChild(root);
@@ -3036,6 +3571,7 @@ while True:
     });
     $("#cgg-a100-shape").value = prefs.a100Shape || "both";
     $("#cgg-a100-80g").checked = Boolean(prefs.a100Min80GB);
+    $("#cgg-hotpool").checked = prefs.hotPoolFocus !== false;
     $("#cgg-int").value = prefs.intervalMin;
     $("#cgg-max").value = prefs.maxAttempts;
     $("#cgg-autorun").value = prefs.autoRunMode || "none";
@@ -3053,6 +3589,9 @@ while True:
     $("#cgg-sync-en").checked = Boolean(prefs.tunnelSyncEnabled);
     $("#cgg-sync-url").value = prefs.tunnelSyncEndpoint || "http://127.0.0.1:18088/_admin/endpoint";
     $("#cgg-sync-token").value = prefs.tunnelSyncToken || "";
+    $("#cgg-wh-en").checked = Boolean(prefs.webhookEnabled);
+    $("#cgg-wh-type").value = prefs.webhookType || "auto";
+    $("#cgg-wh-url").value = prefs.webhookUrl || "";
     syncStopInputVisibility();
     applyPanelLayout();
   }
@@ -3064,6 +3603,7 @@ while True:
       rotation,
       a100Shape: $("#cgg-a100-shape").value || "both",
       a100Min80GB: $("#cgg-a100-80g").checked,
+      hotPoolFocus: $("#cgg-hotpool").checked,
       intervalMin: Math.max(0.4, Number($("#cgg-int").value) || 0.5),
       maxAttempts: Math.min(999, Math.max(0, Math.floor(Number($("#cgg-max").value)) || 0)),
       autoRunMode: $("#cgg-autorun").value || "none",
@@ -3081,6 +3621,9 @@ while True:
       tunnelSyncEnabled: $("#cgg-sync-en").checked,
       tunnelSyncEndpoint: ($("#cgg-sync-url").value || "http://127.0.0.1:18088/_admin/endpoint").trim(),
       tunnelSyncToken: ($("#cgg-sync-token").value || "").trim(),
+      webhookEnabled: $("#cgg-wh-en").checked,
+      webhookType: $("#cgg-wh-type").value || "auto",
+      webhookUrl: ($("#cgg-wh-url").value || "").trim(),
     };
     $("#cgg-int").value = prefs.intervalMin;
     $("#cgg-max").value = prefs.maxAttempts;
@@ -3101,6 +3644,7 @@ while True:
     "#cgg-watch",
     "#cgg-a100-shape",
     "#cgg-a100-80g",
+    "#cgg-hotpool",
     "#cgg-int",
     "#cgg-max",
     "#cgg-autorun",
@@ -3109,6 +3653,9 @@ while True:
     "#cgg-sync-en",
     "#cgg-sync-url",
     "#cgg-sync-token",
+    "#cgg-wh-en",
+    "#cgg-wh-type",
+    "#cgg-wh-url",
   ].forEach((sel) => {
     $(sel)?.addEventListener("change", () => {
       readPrefsFromUi();
@@ -3124,6 +3671,37 @@ while True:
     readPrefsFromUi();
     scanAndSyncTunnelEndpoint(true);
   };
+
+  $("#cgg-wh-eye").onclick = () => {
+    const inp = $("#cgg-wh-url");
+    if (inp) inp.type = inp.type === "password" ? "text" : "password";
+  };
+
+  $("#cgg-wh-test").onclick = async () => {
+    readPrefsFromUi();
+    const btn = $("#cgg-wh-test");
+    const old = btn.textContent;
+    btn.textContent = "⏳ 发送中…";
+    try {
+      const res = await sendWebhookAlert(
+        "test",
+        "🔔 GPU 抢卡助手 v3.2.0 推送测试",
+        "恭喜！你的手机 Webhook 推送已连通，抢到 GPU、遇到验证码或停卡预警时将第一时间通知你。",
+        { manualTest: true }
+      );
+      if (res?.ok) {
+        addLog(`✅ Webhook 测试推送成功（渠道：${res.channel || "auto"}）`);
+        btn.textContent = "✅ 已送达";
+      } else {
+        addLog(`⚠️ Webhook 测试推送失败：${res?.error || "请检查地址格式与网络"}`);
+        btn.textContent = "⚠️ 失败";
+      }
+    } finally {
+      setTimeout(() => { btn.textContent = old; }, 2500);
+    }
+  };
+
+  $("#cgg-heat-clear").onclick = () => clearHitHistory();
 
   ["#cgg-autostop-en", "#cgg-autostop-mode", "#cgg-autostop-hours", "#cgg-autostop-clock", "#cgg-autostop-idle"].forEach((sel) => {
     $(sel)?.addEventListener("change", () => {
@@ -3178,6 +3756,8 @@ while True:
       badge = `🟢 抢卡中 #${attemptLabel()}${waitSec}`;
     } else if (S.scheduledStartAt > now) {
       badge = `⏰ 预约待命 (${formatCountdown(S.scheduledStartAt - now)} 后开抢)`;
+    } else if (S.wsDetached) {
+      badge = `🟡 后端卡在线 · 网页假断连(点右上角重连)`;
     } else if (S.watching) {
       const mins = Math.max(0, Math.floor((now - S.grabbedAt) / 60000));
       badge = `🛡️ 看护中 (${S.grabbedGpu} · ${mins}分)`;
@@ -3196,6 +3776,9 @@ while True:
       } else if (S.autoStopAt > now && S.autoStopAt - now <= 60000) {
         pillTxt.textContent = `⚠️ ${Math.ceil((S.autoStopAt - now) / 1000)}s 后停卡`;
         pillDot.style.background = "#f87171";
+      } else if (S.wsDetached) {
+        pillTxt.textContent = `🟡 后端在线(点重连)`;
+        pillDot.style.background = "#facc15";
       } else if (S.scheduledStartAt > now) {
         pillTxt.textContent = `⏰ ${formatCountdown(S.scheduledStartAt - now)} 后开抢`;
         pillDot.style.background = "#c084fc";
@@ -3251,6 +3834,56 @@ while True:
         : S.tunnelSyncStatus || "仅限本机 127.0.0.1 / localhost，关闭时零请求。";
     }
 
+    const whBadge = $("#cgg-wh-badge");
+    const whInfo = $("#cgg-wh-info");
+    if (whBadge) {
+      if (!prefs.webhookEnabled) {
+        whBadge.textContent = "默认关闭";
+        whBadge.style.background = "#e2e8f0";
+        whBadge.style.color = "#475569";
+      } else if (prefs.webhookUrl) {
+        whBadge.textContent = "已启用";
+        whBadge.style.background = "#ffedd5";
+        whBadge.style.color = "#c2410c";
+      } else {
+        whBadge.textContent = "待填地址";
+        whBadge.style.background = "#fef2f2";
+        whBadge.style.color = "#b91c1c";
+      }
+    }
+    if (whInfo && S.webhookStatus) {
+      whInfo.textContent = S.webhookStatus;
+    }
+
+    const hist = summarizeHitHistory();
+    const heatBadge = $("#cgg-heat-badge");
+    if (heatBadge) {
+      heatBadge.textContent = hist.d7.total > 0 ? `7天 ${hist.d7.hits}/${hist.d7.total}` : "暂无数据";
+    }
+    const heatDetails = $("#cgg-heat-details");
+    if (heatDetails && heatDetails.open) {
+      const gpuEntries = Object.entries(hist.byGpu).sort((a, b) => b[1].hits - a[1].hits || b[1].total - a[1].total);
+      $("#cgg-heat-gpu").textContent = gpuEntries.length
+        ? "分卡 7 天命中：" + gpuEntries.map(([g, v]) => `${g} ${v.hits}/${v.total}(${Math.round((v.hits / Math.max(1, v.total)) * 100)}%)`).join(" · ")
+        : "尚无 7 天尝试记录，开始抢卡后将自动统计各卡型与各小时段放货规律。";
+      const barsEl = $("#cgg-heat-bars");
+      if (barsEl) {
+        const maxTotal = Math.max(1, ...hist.byHour.map((h) => h.total));
+        barsEl.textContent = "";
+        for (const h of hist.byHour) {
+          const bar = document.createElement("div");
+          const pct = h.total > 0 ? Math.max(16, Math.round((h.total / maxTotal) * 100)) : 8;
+          const color = h.hits > 0 ? "#16a34a" : h.total > 0 ? "#93c5fd" : "#e2e8f0";
+          bar.title = `${String(h.hour).padStart(2, "0")}:00-${String(h.hour).padStart(2, "0")}:59｜命中 ${h.hits} / 尝试 ${h.total}`;
+          bar.style.cssText = `flex:1;height:${pct}%;background:${color};border-radius:2px 2px 0 0;min-height:2px;`;
+          barsEl.appendChild(bar);
+        }
+      }
+      $("#cgg-heat-top").textContent = hist.topHours.length
+        ? "🔥 热门放货时段：" + hist.topHours.map((h) => `${String(h.hour).padStart(2, "0")}点(${h.hits}次)`).join(" ")
+        : "绿柱=有命中，蓝柱=仅尝试，悬停看详情";
+    }
+
     const br = inspectBridge();
     const ui = br?.net?.userInfo;
     const blkCount = br?.net?.blockedCount || 0;
@@ -3268,7 +3901,6 @@ while True:
     const stats = Object.entries(S.stats || {})
       .map(([k, v]) => `${k}×${v}`)
       .join("  ");
-    const hist = summarizeHitHistory();
     const rateParts = [];
     if (hist.h24.total > 0) rateParts.push(`24h:${hist.h24.hits}/${hist.h24.total}(${Math.round((hist.h24.hits / hist.h24.total) * 100)}%)`);
     if (hist.d7.total > 0) rateParts.push(`7d:${hist.d7.hits}/${hist.d7.total}(${Math.round((hist.d7.hits / hist.d7.total) * 100)}%)`);
@@ -3348,6 +3980,21 @@ while True:
   $("#cgg-stop").onclick = () => stopAll("已手动停止", false);
   $("#cgg-acct").onclick = () => manualAccountCheck();
   $("#cgg-check").onclick = () => selfCheck();
+  $("#cgg-diag").onclick = async () => {
+    const diag = buildSanitizedDiagnostics();
+    const btn = $("#cgg-diag");
+    const old = btn.textContent;
+    try {
+      await navigator.clipboard.writeText(diag);
+      btn.textContent = "✅ 已复制";
+      addLog("🩺 已复制脱敏诊断快照到剪贴板（已自动过滤邮箱、文件 ID 与密钥，可直接粘贴到 GitHub Issue）");
+      setTimeout(() => { btn.textContent = old; }, 2200);
+    } catch {
+      addLog("🩺 脱敏诊断快照：\n" + diag);
+      prompt("请复制以下脱敏诊断快照：", diag);
+    }
+  };
+  $("#cgg-heat-details")?.addEventListener("toggle", () => render());
 
   function renderUpdateBanner(info) {
     const box = $("#cgg-upd-box");
@@ -3399,8 +4046,8 @@ while True:
     if (checkingUpdate) return;
     checkingUpdate = true;
     const btn = $("#cgg-update");
-    const origText = "🔄 检查更新";
-    btn.textContent = "⏳ 检查中…";
+    const origText = "🔄 更新";
+    btn.textContent = "⏳ 检查中";
     try {
       const res = await fetchLatestReleaseManual();
       if (!res.ok || !res.tag) {

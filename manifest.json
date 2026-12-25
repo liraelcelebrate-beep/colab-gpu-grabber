@@ -1,20 +1,29 @@
 {
   "manifest_version": 3,
   "name": "GPU 抢卡助手 (for Google Colab)",
-  "version": "3.1.1",
-  "description": "第三代全自动工作站 (Gen 3.1.1)：迷你悬浮球可缩小模式、紧凑缩放防顶出屏、A100 80G 显存校验、错误分级退避、孤儿卡对账、三模定时关卡停费与可选本地隧道热同步。",
+  "version": "3.2.0",
+  "description": "第三代全自动工作站 (Gen 3.2 · v3.2.0)：弹窗强隔离切卡闭环校验、多语言与折叠顶栏自恢复、动态热池加权、7天放货时段统计、手机 Webhook 推送、后台 WS 假断连识别与一键脱敏诊断。",
   "permissions": ["storage", "notifications", "alarms"],
   "host_permissions": [
     "https://colab.research.google.com/*",
     "https://api.github.com/*",
     "http://127.0.0.1/*",
-    "http://localhost/*"
+    "http://localhost/*",
+    "https://api.day.app/*",
+    "https://api.telegram.org/*",
+    "https://open.feishu.cn/*",
+    "https://open.larksuite.com/*",
+    "https://oapi.dingtalk.com/*",
+    "https://qyapi.weixin.qq.com/*",
+    "https://sctapi.ftqq.com/*",
+    "https://discord.com/api/webhooks/*",
+    "https://ntfy.sh/*"
   ],
   "background": {
     "service_worker": "background.js"
   },
   "action": {
-    "default_title": "打开 / 显示 GPU 抢卡助手 (Gen 3.1 · v3.1.1)",
+    "default_title": "打开 / 显示 GPU 抢卡助手 (Gen 3.2 · v3.2.0)",
     "default_icon": {
       "16": "icons/icon16.png",
       "48": "icons/icon48.png",
