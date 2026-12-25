@@ -1,7 +1,7 @@
-# ⚡ GPU 抢卡助手 · 第三代 (`v3.2.0`) | GPU Grabber Gen 3.2
+# ⚡ GPU 抢卡助手 · 第三代 (`v3.2.1`) | GPU Grabber Gen 3.2
 
 <p>
-  <img src="https://img.shields.io/badge/Generation-GEN%203.2%20%C2%B7%20v3.2.0-4f46e5?style=flat-square" alt="GEN 3.2 v3.2.0" />
+  <img src="https://img.shields.io/badge/Generation-GEN%203.2%20%C2%B7%20v3.2.1-4f46e5?style=flat-square" alt="GEN 3.2 v3.2.1" />
   <img src="https://img.shields.io/badge/Chrome%20%2F%20Edge-Manifest%20V3-2563eb?style=flat-square" alt="Manifest V3" />
   <img src="https://img.shields.io/badge/VRAM%20Guard-A100%2080GB%20Filter-0891b2?style=flat-square" alt="A100 80GB Filter" />
   <img src="https://img.shields.io/badge/Push-Webhook%20%7C%20Hot--Pool-ea580c?style=flat-square" alt="Webhook & Hot-Pool" />
@@ -13,22 +13,22 @@
 
 > 🤝 致谢 **[LINUX DO 社区 (https://linux.do/)](https://linux.do/)** 的交流与支持！
 
-> ### **[📥 点击直接下载最新版安装包 (colab-gpu-grabber-v3.2.0.zip)](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases/download/v3.2.0/colab-gpu-grabber-v3.2.0.zip)** · **[Direct Download Gen 3.2.0 (.zip)](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases/download/v3.2.0/colab-gpu-grabber-v3.2.0.zip)**
-> 下载解压后，在 Chrome 打开 `chrome://extensions`（或 Edge 打开 `edge://extensions`）→ 开启右上角「**开发者模式**」→ 点击「**加载已解压的扩展程序**」选中解压后的文件夹即可使用！（老用户直接覆盖解压后在扩展页点一下刷新按钮 `↻` 即可无损升级至 `v3.2.0`）
+> ### **[📥 点击直接下载最新版安装包 (colab-gpu-grabber-v3.2.1.zip)](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases/download/v3.2.1/colab-gpu-grabber-v3.2.1.zip)** · **[Direct Download Gen 3.2.1 (.zip)](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases/download/v3.2.1/colab-gpu-grabber-v3.2.1.zip)**
+> 下载解压后，在 Chrome 打开 `chrome://extensions`（或 Edge 打开 `edge://extensions`）→ 开启右上角「**开发者模式**」→ 点击「**加载已解压的扩展程序**」选中解压后的文件夹即可使用！（老用户直接覆盖解压后在扩展页点一下刷新按钮 `↻` 即可无损升级至 `v3.2.1`）
 
-[中文说明](#-中文说明第三代--v320) · [v3.2.0 升级亮点](#-v320-核心升级亮点gen-32) · [三代演进对比](#-三代架构演进gen-1--gen-2--gen-32) · [English (Gen 3.2)](#-english--generation-32-v320) · [Releases](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases)
+[中文说明](#-中文说明第三代--v321) · [v3.2.1 升级亮点](#-v321-核心升级亮点gen-32) · [三代演进对比](#-三代架构演进gen-1--gen-2--gen-32) · [English (Gen 3.2)](#-english--generation-32-v321) · [Releases](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases)
 
 ![GPU 抢卡助手第三代界面预览](assets/panel-preview.png)
 
 ---
 
-## 🇨🇳 中文说明（第三代 · `v3.2.0`）
+## 🇨🇳 中文说明（第三代 · `v3.2.1`）
 
-**第三代（Gen 3.2 · `v3.2.0`）** 将原本的「自动抢卡插件」全面升级为 **「预约开抢 → 动态热池极速顺位命中 → 弹窗强隔离校验 & 显存过滤 → 自动运行笔记本（自动放行 Run Anyway） → 手机 Webhook 推送 → 三模定时/空闲安全关卡停费」全链路无人值守算力工作站**。
+**第三代（Gen 3.2 · `v3.2.1`）** 将原本的「自动抢卡插件」全面升级为 **「预约开抢 → 动态热池极速顺位命中 → 弹窗强隔离校验 & 显存过滤 → 自动运行笔记本（自动放行 Run Anyway） → 手机 Webhook 推送 → 三模定时/空闲安全关卡停费」全链路无人值守算力工作站**。
 
 独立的 **Chrome / Edge 浏览器扩展（Manifest V3）**——**无需安装 Tampermonkey（油猴），无需手写定时脚本**。打开笔记本页面，左下角即刻浮现第三代靛蓝模块化控制台，点一下 **「⚡ 一键极速启动」** 即可全自动接管从抢卡、部署运行到按时/空闲关卡停费的完整闭环。
 
-### 🔥 `v3.2.0` 核心升级亮点（Gen 3.2）
+### 🔥 `v3.2.1` 核心升级亮点（Gen 3.2）
 - **🎯 弹窗强隔离 + 切卡闭环校验（彻底修好 [#2](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/issues/2)）**：点击「更改运行时类型」后先显式锁定目标弹窗子树，所有单选框与按钮查找严格隔离在弹窗内（彻底杜绝被笔记本 Markdown 正文里的 `L4 / T4 / A100` 劫持）；优先按 `label[for]` 与单 radio 容器精准定位 `md-radio`，点击后强校验 `checked / aria-checked === true`，未选中自动补点重试，绝不带着旧卡盲目点保存。
 - **🌐 语言无关菜单定位 + 折叠顶栏自恢复 + 短窗口防裁切（彻底修好 [#1](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/issues/1)）**：优先通过 Colab 原生 `#runtime-menu-button` 定位（原生兼容简中 / 繁中 `執行階段` / 英文 / 日韩文与浏览器自动翻译）；顶栏被折叠时自动尝试展开或无缝回退至右上角连接按钮下拉箭头；短屏窗口自动 `scrollIntoView` 防裁切，并细分精准排障提示。
 - **🟡 后台标签页 WebSocket 假断连智能识别**：后台久放导致浏览器 WS 假断连、但后端 GPU 仍在计费运行时，面板自动识别并标示「后端卡在线 · 网页假断连（点右上角重连无损恢复）」，绝不误判停机或误触发 24h 续抢。
@@ -40,7 +40,7 @@
 
 ### 🧬 三代架构演进（Gen 1 → Gen 2 → Gen 3.2）
 
-| 维度 | 第一代 (`Gen 1 · v1.x`) | 第二代 (`Gen 2 · v2.x`) | **第三代 (`Gen 3.2 · v3.2.0` 当前旗舰)** |
+| 维度 | 第一代 (`Gen 1 · v1.x`) | 第二代 (`Gen 2 · v2.x`) | **第三代 (`Gen 3.2 · v3.2.1` 当前旗舰)** |
 | :--- | :--- | :--- | :--- |
 | **核心定位** | 基础 DOM 自动轮询抢卡器 | `MAIN` 世界底层 RPC 防降级安全抢卡器 | **全自动无人值守算力工作站（动态热池 + 手机推送 + 三模定时 + 闭环切卡）** |
 | **切卡与适配** | 简单文本点击，易误点/受语言影响 | Shadow DOM 穿透 + 0.4m 顺位 | **弹窗强隔离 + radio 闭环校验 + `#runtime-menu-button` 多语言 + 折叠顶栏自恢复** |
@@ -148,9 +148,9 @@ flowchart TD
 ---
 
 ### 📦 安装与升级方法（30 秒）
-1. 点击下载 **[📥 colab-gpu-grabber-v3.2.0.zip](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases/download/v3.2.0/colab-gpu-grabber-v3.2.0.zip)** 并解压到本地任意固定目录。
+1. 点击下载 **[📥 colab-gpu-grabber-v3.2.1.zip](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases/download/v3.2.1/colab-gpu-grabber-v3.2.1.zip)** 并解压到本地任意固定目录。
 2. Chrome 地址栏输入 `chrome://extensions`（Edge 输入 `edge://extensions`），开启右上角 **开发者模式**。
-3. 点击左上角 **加载已解压的扩展程序**，选中解压后的文件夹即可（从旧版升级的用户直接覆盖文件后在扩展卡片点击刷新图标 `↻`，再刷新笔记本网页即可看到 `v3.2.0` 标识）。
+3. 点击左上角 **加载已解压的扩展程序**，选中解压后的文件夹即可（从旧版升级的用户直接覆盖文件后在扩展卡片点击刷新图标 `↻`，再刷新笔记本网页即可看到 `v3.2.1` 标识）。
 
 ### 🚀 第三代典型使用场景
 - **场景 A：一键全自动部署大模型 / 跑训练**
@@ -182,11 +182,11 @@ flowchart TD
 
 ---
 
-## 🌐 English — Generation 3.2 (`v3.2.0`)
+## 🌐 English — Generation 3.2 (`v3.2.1`)
 
-**Generation 3.2 (`GEN 3.2 · v3.2.0`)** hardens runtime switching and multi-language resilience (fixing GitHub Issues [#1](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/issues/1) & [#2](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/issues/2)) and adds high-scarcity grabbing & mobile alerting tools:
+**Generation 3.2 (`GEN 3.2 · v3.2.1`)** hardens runtime switching and multi-language resilience (fixing GitHub Issues [#1](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/issues/1) & [#2](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/issues/2)) and adds high-scarcity grabbing & mobile alerting tools:
 
-### ✨ What's New in `v3.2.0`
+### ✨ What's New in `v3.2.1`
 - **🎯 Dialog-Isolated Runtime Switching & Closed-Loop Radio Verification (Fixes #2)**: Locks onto the open "Change runtime type" dialog subtree first so notebook Markdown containing `L4`/`T4`/`A100` can never hijack clicks; targets exact `md-radio` controls via `label[for]` and single-radio containers, verifying `checked`/`aria-checked` before clicking Save.
 - **🌐 Language-Independent Menu & Collapsed Header Recovery (Fixes #1)**: Prioritizes `#runtime-menu-button` plus multi-language labels (zh-CN / zh-TW / EN / JA / KO), auto-expands collapsed headers or falls back to the connect-button dropdown, and handles short viewports cleanly.
 - **🟡 Background Tab WebSocket False-Disconnect Detection**: Distinguishes browser-tab WS detachment from real VM termination so active GPUs aren't falsely marked dead or re-grabbed.
@@ -196,7 +196,7 @@ flowchart TD
 - **🩺 One-Click Sanitized Diagnostic Snapshot**: Copies a privacy-scrubbed JSON diagnostic bundle (emails, Drive IDs, tokens, and Webhook URLs automatically stripped) for fast issue triage.
 
 ### 📦 Installation (30 Seconds)
-1. Download **[colab-gpu-grabber-v3.2.0.zip](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases/download/v3.2.0/colab-gpu-grabber-v3.2.0.zip)** and extract it.
+1. Download **[colab-gpu-grabber-v3.2.1.zip](https://github.com/liraelcelebrate-beep/colab-gpu-grabber/releases/download/v3.2.1/colab-gpu-grabber-v3.2.1.zip)** and extract it.
 2. Open `chrome://extensions` (or `edge://extensions`) and enable **Developer mode**.
 3. Click **Load unpacked** and select the extracted folder.
 

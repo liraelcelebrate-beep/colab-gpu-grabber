@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "GPU 抢卡助手 (for Google Colab)",
-  "version": "3.2.0",
-  "description": "第三代全自动工作站 (Gen 3.2 · v3.2.0)：弹窗强隔离切卡闭环校验、多语言与折叠顶栏自恢复、动态热池加权、7天放货时段统计、手机 Webhook 推送、后台 WS 假断连识别与一键脱敏诊断。",
+  "version": "3.2.1",
+  "description": "第三代全自动工作站 (Gen 3.2 · v3.2.1)：弹窗强隔离切卡闭环校验、多语言与折叠顶栏自恢复、按轮动态热池加权、7天放货时段统计、手机 Webhook 推送、后台 WS 假断连识别与一键脱敏诊断。",
   "permissions": ["storage", "notifications", "alarms"],
   "host_permissions": [
     "https://colab.research.google.com/*",
@@ -23,7 +23,7 @@
     "service_worker": "background.js"
   },
   "action": {
-    "default_title": "打开 / 显示 GPU 抢卡助手 (Gen 3.2 · v3.2.0)",
+    "default_title": "打开 / 显示 GPU 抢卡助手 (Gen 3.2 · v3.2.1)",
     "default_icon": {
       "16": "icons/icon16.png",
       "48": "icons/icon48.png",

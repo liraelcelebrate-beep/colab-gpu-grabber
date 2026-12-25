@@ -1,15 +1,15 @@
-// GPU 抢卡助手 (for Google Colab) v3.2.0 [GEN 3.2 · 第三代全自动工作站]
-// v3.2.0 核心升级：
+// GPU 抢卡助手 (for Google Colab) v3.2.1 [GEN 3.2 · 第三代全自动工作站]
+// v3.2.1 核心升级：
 // 1) 🎯 弹窗强隔离 + 切卡闭环校验（彻底根治笔记本正文含 L4/T4/A100 导致切卡误点卡在 T4 的问题，Issue #2）；
-// 2) 🌐 语言无关 DOM 菜单定位 + 折叠顶栏自恢复 + 连接下拉回退 + 短窗口防裁切（根治 30s 未就绪，Issue #1）；
+// 2) 🌐 语言无关 DOM 菜单定位 + 折叠顶栏自恢复 + 连接下拉回退 + 短窗口/机翻拆分节点容错（根治 30s 未就绪，Issue #1）；
 // 3) 🟡 后台标签页 WebSocket 假断连智能识别（后端 GPU 仍在计费时不误判关机或误触发 24h 续抢）；
-// 4) 🔥 动态热池智能加权（多卡连抢时连空 12 轮的死卡降频为每 3 轮顺带探查，集中火力抢热池卡）；
+// 4) 🔥 按轮动态热池智能加权（多卡连抢时按整轮计数，连空 12 轮的稀缺冷卡降频为每 3 轮探 1 次，锚定主力热池卡不掉速）；
 // 5) 📊 本地 7 天「卡型 × 小时段」放货热力统计 + 24h 迷你柱状图，指导预约开抢精准卡点；
 // 6) 🔔 可选手机 Webhook 实时推送（默认关闭；支持 Bark / Telegram / 飞书 / 钉钉 / 企业微信 / Server酱 / Discord / ntfy）；
 // 7) 🩺 一键「复制脱敏诊断包」（自动剔除邮箱/文件 ID/密钥），方便快速排障与社区反馈。
 (() => {
   "use strict";
-  const CURRENT_VER = "3.2.0";
+  const CURRENT_VER = "3.2.1";
   if (window.top !== window) return;
   if (window.__colabGpuGrabberVer === CURRENT_VER) return;
   if (window.__cggTimerId) {
@@ -662,11 +662,12 @@ while True:
 
   const textOf = (el) => deepText(el);
 
-  const BTN_SEL = "button, md-text-button, md-filled-button, md-outlined-button, md-icon-button, mwc-button, [role=button], [role=menuitem]";
+  const BTN_SEL =
+    "button, md-text-button, md-filled-button, md-outlined-button, md-icon-button, mwc-button, md-menu-item, mwc-list-item, colab-menu-item, colab-toolbar-button, [role=button], [role=menuitem]";
 
   function matchControlText(el, re) {
     if (re.test(ownText(el))) return true;
-    if (el.matches?.(BTN_SEL)) {
+    if (el.matches?.(BTN_SEL) || el.tagName === "LABEL") {
       const t = textOf(el);
       if (t && t.length <= 40 && re.test(t)) return true;
     }
@@ -2051,15 +2052,38 @@ while True:
     return "cleared";
   }
 
-  // 构建本轮尝试队列（支持 A100 双内存池 + v3.2.0 动态热池聚焦：多卡连抢时连空 12+ 轮的冷卡降频为每 3 轮探 1 次）
+  // 构建本轮尝试队列（支持 A100 双内存池 + v3.2.1 按轮动态热池聚焦：避免 A100 双试双倍累加，锚定高概率主力卡每轮必抢，稀缺冷卡每 3 轮探 1 次）
   const HOT_POOL_COLD_STREAK = 12;
   const HOT_POOL_PROBE_EVERY = 3;
+  const AVAILABILITY_PRIORITY = { T4: 5, L4: 4, A100: 3, G4: 2, H100: 1 };
+  const roundHotTypes = new Set();
 
-  function bumpCardMiss(type) {
+  function markCardPoolHot(type) {
     if (!type) return;
+    roundHotTypes.add(type);
     if (!S.cardMissStreak || typeof S.cardMissStreak !== "object") S.cardMissStreak = {};
-    S.cardMissStreak[type] = (Number(S.cardMissStreak[type]) || 0) + 1;
+    S.cardMissStreak[type] = 0;
     saveSession();
+  }
+
+  function pickHotPoolAnchor(unlocked, streaks) {
+    if (!unlocked.length) return "";
+    const histByGpu = summarizeHitHistory().byGpu || {};
+    let best = unlocked[0];
+    let bestScore = -Infinity;
+    for (const t of unlocked) {
+      const miss = Number(streaks[t]) || 0;
+      const gStat = histByGpu[t] || { hits: 0, total: 0 };
+      const hitRate = gStat.total > 0 ? gStat.hits / gStat.total : 0;
+      const avail = AVAILABILITY_PRIORITY[t] || 0;
+      // 优先连续空窗轮数更少 → 其次 7 天真实命中率更高 → 再次池子库存充裕度更高（如 A100 优于 H100）
+      const score = -miss * 1000 + hitRate * 100 + (gStat.hits > 0 ? 20 : 0) + avail;
+      if (score > bestScore) {
+        bestScore = score;
+        best = t;
+      }
+    }
+    return best;
   }
 
   function buildRoundTasks(roundNum = S.round || 1) {
@@ -2069,24 +2093,24 @@ while True:
     const cooledTypes = [];
 
     if (prefs.hotPoolFocus && unlocked.length >= 2) {
+      const anchorType = pickHotPoolAnchor(unlocked, streaks);
       const kept = [];
       for (const t of unlocked) {
         const st = Number(streaks[t]) || 0;
-        const isCold = st >= HOT_POOL_COLD_STREAK;
+        const isCold = t !== anchorType && st >= HOT_POOL_COLD_STREAK;
         if (isCold && roundNum % HOT_POOL_PROBE_EVERY !== 0) {
           cooledTypes.push({ type: t, streak: st });
         } else {
           kept.push(t);
         }
       }
-      // 兜底：若所有已选卡型同时变冷，则按空窗最轻的优先保留至少 1 种，防止出现空轮次
       if (kept.length > 0) {
         activeTypes = kept;
       }
     }
 
     if (cooledTypes.length > 0 && activeTypes.length < unlocked.length) {
-      const desc = cooledTypes.map((c) => `${c.type}(连空${c.streak}次)`).join("、");
+      const desc = cooledTypes.map((c) => `${c.type}(连空${c.streak}轮)`).join("、");
       addLog(`🔥 [动态热池] ${desc} 暂降频(每${HOT_POOL_PROBE_EVERY}轮探1次)，本轮集中火力抢 ${activeTypes.join(" → ")}`);
     }
 
@@ -2124,6 +2148,7 @@ while True:
       if (matchesTarget(m, prefs.rotation)) {
         const vramCheck = await verifyGpuVramIfNeeded(m);
         if (!vramCheck.pass) {
+          markCardPoolHot("A100");
           addLog(`🛡️ [${contextLabel}] 认领到 ${vramCheck.label}（低于 80GB 阈值），受控释放重抢…`);
           const del = await disconnectAndDelete("A100", { allowLowVramA100: true, observedVramGiB: vramCheck.vramGiB });
           if (del?.blocked) {
@@ -2278,7 +2303,6 @@ while True:
         const pr = await handlePopup(b);
         if (pr === "paused") return "paused";
         if (pr === "unavailable") {
-          bumpCardMiss(type);
           addLog(`${label} 当前无可用库存`);
           await abortColabLoopToCooldown();
           return "next_card";
@@ -2291,6 +2315,7 @@ while True:
           const vramCheck = await verifyGpuVramIfNeeded(gpu);
           if (!vramCheck.pass) {
             recordAttemptOutcome(type, false);
+            markCardPoolHot("A100");
             addLog(`🛡️ 抽到 40GB 残血 A100 (${vramCheck.vramGiB}GB < 80GB 阈值)，走受控令牌释放重抢…`);
             const del = await disconnectAndDelete("A100", {
               allowLowVramA100: true,
@@ -2338,7 +2363,6 @@ while True:
         const codeText = fail.code != null ? `AssignFailure [${fail.code}]` : `HTTP ${fail.status}`;
         await abortColabLoopToCooldown();
         recordAttemptOutcome(type, false);
-        bumpCardMiss(type);
 
         if (fail.isRateLimit || fail.status === 429) {
           S.consecRateLimit = (S.consecRateLimit || 0) + 1;
@@ -2416,6 +2440,7 @@ while True:
             onGrabSuccess(vramCheck.label);
             return "grabbed";
           }
+          markCardPoolHot("A100");
           addLog(`🛡️ 超时压线捕获 40GB 残血 A100，走受控令牌释放重抢…`);
           await disconnectAndDelete("A100", { allowLowVramA100: true, observedVramGiB: vramCheck.vramGiB });
           S.weConnected = false;
@@ -2432,7 +2457,6 @@ while True:
     const orphanRes = await reconcileOrphanSessions("超时孤儿卡对账");
     if (orphanRes === "grabbed" || orphanRes === "paused") return orphanRes;
     recordAttemptOutcome(type, false);
-    bumpCardMiss(type);
     if (!sawConnecting && !(await backendReachable())) {
       S.attempt--;
       saveSession();
@@ -2537,6 +2561,8 @@ while True:
     }
 
     S.round = nextRoundNum;
+    roundHotTypes.clear();
+    const attemptedTypesThisRound = new Set();
     saveSession();
 
     let abortedByRateLimit = false;
@@ -2544,6 +2570,9 @@ while True:
       if (!S.running) return;
       const task = tasks[i];
       const outcome = await trySingleCard(task);
+      if (!S.lockedTypes.includes(task.type)) {
+        attemptedTypesThisRound.add(task.type);
+      }
       if (outcome === "grabbed" || outcome === "paused" || outcome === "stopped") return;
       if (outcome === "abort_round") {
         abortedByRateLimit = true;
@@ -2563,6 +2592,12 @@ while True:
       return pauseGrab(`所选目标卡型（${prefs.rotation.join("/")}）在当前账号均未解锁`);
     }
     if (!abortedByRateLimit) {
+      if (!S.cardMissStreak || typeof S.cardMissStreak !== "object") S.cardMissStreak = {};
+      for (const t of attemptedTypesThisRound) {
+        if (!roundHotTypes.has(t)) {
+          S.cardMissStreak[t] = (Number(S.cardMissStreak[t]) || 0) + 1;
+        }
+      }
       S.consecEmptyRounds = (S.consecEmptyRounds || 0) + 1;
       saveSession();
     }
@@ -3685,7 +3720,7 @@ while True:
     try {
       const res = await sendWebhookAlert(
         "test",
-        "🔔 GPU 抢卡助手 v3.2.0 推送测试",
+        "🔔 GPU 抢卡助手 v3.2.1 推送测试",
         "恭喜！你的手机 Webhook 推送已连通，抢到 GPU、遇到验证码或停卡预警时将第一时间通知你。",
         { manualTest: true }
       );
